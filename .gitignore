@@ -25,3 +25,4 @@ install/payload/manifest.sig
 *_test.go
 !internal/center/install_delivery_test.go
 *.admin
+*.users

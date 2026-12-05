@@ -122,7 +122,8 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.sync(w, r)
 		return
 	}
-	if !c.auth.gate(w, r) {
+	sess, ok := c.auth.gate(w, r)
+	if !ok {
 		return
 	}
 	if r.URL.Path == "/console.css" && r.Method == "GET" {
@@ -144,14 +145,106 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "需要管理页面请求", 403)
 		return
 	}
+	requireAdmin := func() bool {
+		if !sess.Admin {
+			http.Error(w, "需要管理员权限", 403)
+			return false
+		}
+		return true
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
+	case r.URL.Path == "/api/me" && r.Method == "GET":
+		jsonOut(w, c.auth.me(sess))
+	case r.URL.Path == "/api/users" && r.Method == "GET":
+		if !requireAdmin() {
+			return
+		}
+		jsonOut(w, c.auth.listUsers())
+	case r.URL.Path == "/api/users" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		var in struct {
+			Username string   `json:"username"`
+			Password string   `json:"password"`
+			Note     string   `json:"note"`
+			Nodes    []string `json:"nodes"`
+		}
+		if readBody(w, r, &in) != nil {
+			http.Error(w, "请求格式错误", 400)
+			return
+		}
+		for _, id := range in.Nodes {
+			if _, exists := c.nodes[strings.TrimSpace(id)]; !exists {
+				http.Error(w, "包含不存在的节点标识", 400)
+				return
+			}
+		}
+		u, code, msg := c.auth.createUser(in.Username, in.Password, in.Note, in.Nodes)
+		if code != 200 {
+			http.Error(w, msg, code)
+			return
+		}
+		jsonOut(w, u)
+	case r.URL.Path == "/api/users/update" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		var in struct {
+			Username string   `json:"username"`
+			Password string   `json:"password"`
+			Note     string   `json:"note"`
+			Nodes    []string `json:"nodes"`
+			Disabled bool     `json:"disabled"`
+		}
+		if readBody(w, r, &in) != nil {
+			http.Error(w, "请求格式错误", 400)
+			return
+		}
+		for _, id := range in.Nodes {
+			if _, exists := c.nodes[strings.TrimSpace(id)]; !exists {
+				http.Error(w, "包含不存在的节点标识", 400)
+				return
+			}
+		}
+		u, code, msg := c.auth.updateUser(in.Username, in.Password, in.Note, in.Nodes, in.Disabled)
+		if code != 200 {
+			http.Error(w, msg, code)
+			return
+		}
+		jsonOut(w, u)
+	case r.URL.Path == "/api/users/delete" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		var in struct {
+			Username string `json:"username"`
+		}
+		if readBody(w, r, &in) != nil {
+			http.Error(w, "请求格式错误", 400)
+			return
+		}
+		if code, msg := c.auth.deleteUser(in.Username); code != 200 {
+			http.Error(w, msg, code)
+			return
+		}
+		jsonOut(w, struct{}{})
 	case r.URL.Path == "/api/pair" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
 		c.pair(w, r)
 	case r.URL.Path == "/api/nodes/install" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
 		c.renewInstall(w, r)
 	case r.URL.Path == "/api/nodes/rename" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
 		var in struct{ ID, Generation, Region string }
 		if readBody(w, r, &in) != nil || len([]rune(in.Region)) > 80 {
 			http.Error(w, "区域名称无效", 400)
@@ -169,19 +262,29 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOut(w, struct{}{})
 	case r.URL.Path == "/api/billing" && r.Method == "GET":
-		c.billing(w, r)
+		c.billing(w, r, c.auth.allowedNodes(sess))
 	case r.URL.Path == "/api/rate" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
 		c.setRate(w, r)
 	case r.URL.Path == "/api/nodes" && r.Method == "GET":
 		type row struct {
 			Usage          *control.Bytes `json:"usage,omitempty"`
 			Host           string         `json:"host,omitempty"`
+			Peer           string         `json:"peer,omitempty"`
+			SharedWith     []string       `json:"sharedWith,omitempty"`
 			PendingInstall bool           `json:"pendingInstall"`
 			Probe          probe          `json:"probe"`
 			managedNode
 			Generation string   `json:"generation"`
 			Status     observed `json:"status"`
 			Online     bool     `json:"online"`
+		}
+		allowed := c.auth.allowedNodes(sess)
+		var owners map[string][]string
+		if sess.Admin {
+			owners = c.auth.nodeOwners()
 		}
 		rows := []row{}
 		usage := map[string]*control.Bytes{}
@@ -192,6 +295,9 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			for _, id := range []string{parts[0], parts[2]} {
+				if allowed != nil && !allowed[id] {
+					continue
+				}
 				if usage[id] == nil {
 					usage[id] = &control.Bytes{}
 				}
@@ -200,20 +306,29 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, n := range c.nodes {
+			if allowed != nil && !allowed[n.ID] {
+				continue
+			}
 			generation := digest(n.Secret)
-			host, pending := "", false
+			host, peer, pending := "", "", false
 			if n.Install != nil {
 				host = n.Install.Host
+				if allowed == nil || allowed[n.Install.Peer] {
+					peer = n.Install.Peer
+				}
 				pending = n.Install.TicketHash != ""
 			}
 			n.Secret = ""
 			n.Install = nil
 			s := c.live[n.ID]
-			rows = append(rows, row{Usage: usage[n.ID], Host: host, PendingInstall: pending, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
+			rows = append(rows, row{Usage: usage[n.ID], Host: host, Peer: peer, SharedWith: owners[n.ID], PendingInstall: pending, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 		jsonOut(w, rows)
 	case r.URL.Path == "/api/nodes" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
 		var in struct{ ID, Region, Role string }
 		if readBody(w, r, &in) != nil || !control.NodeID.MatchString(in.ID) || (in.Role != "" && in.Role != "A" && in.Role != "B") || len(in.Region) > 200 {
 			http.Error(w, "节点标识须为 1–64 位字母、数字、下划线或短横线", 400)
@@ -234,6 +349,9 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonOut(w, map[string]string{"token": key})
 	case r.URL.Path == "/api/nodes/delete" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
 		var in struct{ ID, Generation, Base string }
 		if e := readBody(w, r, &in); e != nil {
 			http.Error(w, "请求格式错误", 400)
@@ -260,6 +378,7 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(c.live, in.ID)
 		delete(c.probes, in.ID)
+		_ = c.auth.removeNode(in.ID)
 		jsonOut(w, struct{}{})
 	case r.URL.Path == "/api/publish" && r.Method == "POST":
 		var in struct {
@@ -270,6 +389,10 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, e.Error(), 400)
 			return
 		}
+		if !c.auth.canAccess(sess, in.ID) {
+			http.Error(w, "无权操作该节点", 403)
+			return
+		}
 		n, ok := c.nodes[in.ID]
 		if !ok {
 			http.NotFound(w, r)
@@ -277,6 +400,10 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if n.Desired == nil || n.Desired.Version != in.Base {
 			http.Error(w, "配置已变更或 A 尚未接入，请重新载入", 409)
+			return
+		}
+		if !sess.Admin && (in.Plan.IP != n.Desired.Plan.IP || in.Plan.Ports != n.Desired.Plan.Ports) {
+			http.Error(w, "仅管理员可修改节点 UDP 设置", 403)
 			return
 		}
 		if e := in.Plan.Validate(); e != nil {
@@ -293,7 +420,11 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n.Desired = &revision{Version: v, Plan: in.Plan}
-		if e = c.commit(n, "已发布 "+v[:8]+"，等待 A 应用"); e != nil {
+		msg := "已发布 " + v[:8] + "，等待 A 应用"
+		if !sess.Admin {
+			msg = "已发布 " + v[:8] + "（用户 " + sess.Username + "），等待 A 应用"
+		}
+		if e = c.commit(n, msg); e != nil {
 			http.Error(w, e.Error(), 500)
 			return
 		}

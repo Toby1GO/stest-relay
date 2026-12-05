@@ -139,7 +139,7 @@ type billLine struct {
 	Fee  string `json:"fee"`
 }
 
-func (c *center) billing(w http.ResponseWriter, r *http.Request) {
+func (c *center) billing(w http.ResponseWriter, r *http.Request, allowed map[string]bool) {
 	month := r.URL.Query().Get("month")
 	if month == "" {
 		month = control.Month(time.Now())
@@ -151,6 +151,9 @@ func (c *center) billing(w http.ResponseWriter, r *http.Request) {
 	lines := map[string]control.Bytes{}
 	if month == control.Month(time.Now()) {
 		for _, n := range c.nodes {
+			if allowed != nil && !allowed[n.ID] {
+				continue
+			}
 			if n.Desired != nil {
 				for _, m := range n.Desired.Plan.Rules {
 					lines[fmt.Sprintf("%s/%s/%d", month, n.ID, m.Port)] = control.Bytes{}
@@ -161,6 +164,12 @@ func (c *center) billing(w http.ResponseWriter, r *http.Request) {
 	for id, b := range c.book.Counters {
 		_, k, _ := strings.Cut(id, "/")
 		if strings.HasPrefix(k, month+"/") {
+			if allowed != nil {
+				parts := strings.Split(k, "/")
+				if len(parts) != 3 || !allowed[parts[1]] {
+					continue
+				}
+			}
 			v := lines[k]
 			v.Up += b.Up
 			v.Down += b.Down
