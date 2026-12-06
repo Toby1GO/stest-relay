@@ -244,18 +244,18 @@ th[aria-sort=descending] .sort-btn,th[aria-sort=ascending] .sort-btn,.bill-mobil
 }
 .format-box {padding:12px;margin:15px 0;border:1px solid var(--line);border-radius:10px;background:#f5f8ff}
 .format-box legend {font-weight:600}.format-box small {display:block}
-/* Fit the five inputs to the actual rule card, independently of the sidebar. */
-.rule-card {container-type:inline-size}
+/* Fit the five inputs to the rules panel without triggering Chromium fieldset container-query collapse. */
+.rules-page article {container-type:inline-size}
 .rule-fields {grid-template-columns:minmax(0,1fr);gap:8px;margin:8px 0}
-@container (min-width:350px) {
+@container (min-width:420px) {
   .rule-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
   .rule-fields label:last-child {grid-column:1/-1}
 }
-@container (min-width:560px) {
+@container (min-width:630px) {
   .rule-fields {grid-template-columns:80px minmax(130px,1fr) minmax(190px,1fr)}
   .rule-fields label:last-child {grid-column:span 2}
 }
-@container (min-width:760px) {
+@container (min-width:830px) {
   .rule-fields {grid-template-columns:76px minmax(138px,1.25fr) 205px minmax(96px,.8fr) minmax(130px,1.4fr)}
   .rule-fields label:last-child {grid-column:auto}
 }
