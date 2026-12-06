@@ -286,3 +286,17 @@ dialog::backdrop {overflow:hidden;overscroll-behavior:contain}
   .user-actions {justify-content:flex-start}
   .dialog-actions {flex-direction:column-reverse}
 }
+.rule-toolbar,.pager {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}
+.rule-toolbar input[type=search] {flex:1 1 220px;width:auto}
+.rule-toolbar select {width:auto}
+.rule-toolbar .toolbar-actions {display:flex;gap:8px;flex-wrap:wrap;margin-left:auto}
+.pager {justify-content:space-between;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:#f7f9fc}
+.pager-controls {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pager-controls input[type=number] {width:68px;padding:6px 8px;text-align:center}
+.rule-feedback {margin:10px 0 0}
+@media(max-width:640px){
+  .rule-toolbar .toolbar-actions {width:100%;margin-left:0}
+  .rule-toolbar .toolbar-actions button {flex:1 1 auto}
+  .pager {gap:8px}
+  .pager-controls {width:100%;justify-content:space-between}
+}

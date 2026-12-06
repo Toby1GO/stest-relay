@@ -47,21 +47,27 @@
 <section class="node-bar"><label>入口节点 A<select :value="id" :disabled="busy||!entries.length" @change="select(entries.find(n=>n.id===$event.target.value));$event.target.value=id"><option v-for="n in entries" :key="n.id" :value="n.id">{{n.region||n.id}} · {{n.id}}</option></select></label><template v-if="node"><span class="state">{{node.online?'在线':'离线'}} · {{status}}</span><small>出口 B　{{node.status.b||'尚未上报'}}</small><small>最近联系　{{date(node.status.seen)}}</small></template></section>
 <section v-if="!node">{{isAdmin?'暂无入口节点，请先接入 A。':'暂无已分配的入口节点，请联系管理员。'}}</section><template v-else>
 <p class="error" v-if="node.status.error">{{node.status.error}}</p>
-<p v-if="!form" class="empty">等待该入口节点首次同步映射。</p><section v-if="form"><h2>端口映射</h2><form @submit.prevent="publish"><fieldset :disabled="busy" style="border:0;padding:0">
+<p v-if="!form" class="empty">等待该入口节点首次同步映射。</p><section v-if="form"><div class="heading"><div><h2>端口映射</h2><small>共 {{form.rules.length}} 条规则 · 最多支持 2048 条</small></div><div class="actions"><button type="button" :disabled="busy" @click="addRule">＋ 添加映射</button><button type="button" class="primary" :disabled="busy||!dirty" @click="publish">发布配置</button></div></div><form @submit.prevent="publish" novalidate><fieldset :disabled="busy" style="border:0;padding:0">
 <p class="hint">批量修改只写入当前节点的草稿，发布后生效。启用不会延长到期时间。</p>
-<div class="bulkbar"><label><input type="checkbox" :checked="form.rules.length>0 && selected.size===form.rules.length" :indeterminate="selected.size>0 && selected.size<form.rules.length" @change="selected=new Set($event.target.checked?form.rules:[])">全选</label><small>已选 {{selected.size}} / {{form.rules.length}}</small>
+<div class="rule-toolbar"><input type="search" aria-label="搜索规则" placeholder="搜索端口、目标地址、客户名称或备注" v-model="ruleSearch" @input="rulePage=1"><select aria-label="每页显示条数" v-model.number="rulePageSize" @change="rulePage=1"><option :value="10">每页 10 条</option><option :value="20">每页 20 条</option><option :value="50">每页 50 条</option><option :value="100">每页 100 条</option></select></div>
+<div class="bulkbar"><label><input type="checkbox" :checked="filteredRules.length>0 && filteredSelectedCount===filteredRules.length" :indeterminate="filteredSelectedCount>0 && filteredSelectedCount<filteredRules.length" @change="toggleSelectFiltered($event.target.checked)">{{ruleSearch.trim()?'全选筛选结果':'全选全部'}}</label><small>已选 {{selected.size}} / {{form.rules.length}}<template v-if="ruleSearch.trim()">（匹配 {{filteredRules.length}} 条）</template></small>
 <button type="button" @click="openImport">导入</button><button type="button" :disabled="!form.rules.length" @click="exportRules">{{selected.size?'导出所选':'导出全部'}}</button>
 <button type="button" :disabled="!selected.size||!node.status.portPolicy" @click="bulk('enable')">启用</button><button type="button" :disabled="!selected.size||!node.status.portPolicy" @click="bulk('disable')">关闭</button><button type="button" class="danger" :disabled="!selected.size" @click="bulk('delete')">删除</button></div>
 <p v-if="batchMsg" role="status" class="hint">{{batchMsg}}</p>
-<div class="rule-card" v-for="(r,i) in form.rules" :key="i">
-<div class="rule-head"><label class="pick-rule"><input type="checkbox" :aria-label="'选择端口 '+(r.port||'待设置')" :checked="selected.has(r)" @change="$event.target.checked?selected.add(r):selected.delete(r)"></label><b>端口 {{r.port||'待设置'}}</b><span class="badge" :class="{off:restricted(r)}">{{ruleState(r)}}</span><button type="button" @click="selected.delete(r);form.rules.splice(i,1)">移除</button></div>
+<nav class="pager" aria-label="规则分页（顶部）" v-if="filteredRules.length>rulePageSize"><small>显示第 {{ruleRangeStart}}–{{ruleRangeEnd}} 条，共 {{filteredRules.length}} 条（第 {{safeRulePage}} / {{totalRulePages}} 页）</small><div class="pager-controls"><button type="button" :disabled="safeRulePage<=1" @click="rulePage=1">首页</button><button type="button" :disabled="safeRulePage<=1" @click="rulePage=safeRulePage-1">上一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=safeRulePage+1">下一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=totalRulePages">末页</button></div></nav>
+<p v-if="!filteredRules.length" class="empty">{{form.rules.length?'没有匹配的规则，请清空搜索关键词。':'暂无端口映射，点击「＋ 添加映射」或「导入」添加。'}}</p>
+<div class="rule-card" v-for="(r,i) in pagedRules" :key="ruleKey(r,i)">
+<div class="rule-head"><label class="pick-rule"><input type="checkbox" :aria-label="'选择端口 '+(r.port||'待设置')" :checked="selected.has(r)" @change="$event.target.checked?selected.add(r):selected.delete(r)"></label><b>#{{ruleIndex(r)+1}} · 端口 {{r.port||'待设置'}}</b><span class="badge" :class="{off:restricted(r)}">{{ruleState(r)}}</span><button type="button" @click="removeRule(r)">移除</button></div>
 <div class="fields rule-fields"><label>入口端口<input type="number" min="1" max="65535" required v-model.number="r.port"></label><label>目标地址和端口<input required v-model.trim="r.target" placeholder="tw-node.example:1080"></label><label>到期时间 · 本地时间<input aria-label="到期时间" type="datetime-local" :value="localDate(r.expiresAt)" @input="setExpiry(r,$event.target.value)" :disabled="!node.status.portPolicy"></label>
 <label>客户名称<input maxlength="100" v-model.trim="r.customer" placeholder="选填"></label><label>备注<input maxlength="500" v-model="r.remark" placeholder="选填，如用途或续费说明"></label></div>
 <div class="toggles"><label><input type="checkbox" v-model="r.udp"> UDP 转发</label><label><input type="checkbox" v-model="r.disabled" :disabled="!node.status.portPolicy"> 禁用此映射</label><small>{{r.expiresAt?'到期 '+date(r.expiresAt):'长期有效'}}</small></div></div>
-<button type="button" @click="form.rules.push({port:null,target:'',udp:false})">＋ 添加映射</button>
+<nav class="pager" aria-label="规则分页（底部）" v-if="filteredRules.length>rulePageSize"><small>第 {{safeRulePage}} / {{totalRulePages}} 页 · 共 {{filteredRules.length}} 条</small><div class="pager-controls"><button type="button" :disabled="safeRulePage<=1" @click="rulePage=1">首页</button><button type="button" :disabled="safeRulePage<=1" @click="rulePage=safeRulePage-1">上一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=safeRulePage+1">下一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=totalRulePages">末页</button></div></nav>
+<button type="button" @click="addRule">＋ 添加映射</button>
 <h3>节点 UDP 设置</h3><div class="pair"><label>公网通告 IP<input v-model.trim="form.ip" :disabled="!isAdmin"></label><label>UDP 端口范围<input v-model.trim="form.ports" required :disabled="!isAdmin"></label></div>
 <p class="hint" v-if="!isAdmin">节点级 UDP 设置由管理员统一维护；各端口映射的 UDP 转发开关可在上方自由配置。</p>
-<div class="actions"><button class="primary" :disabled="!dirty">发布配置</button><button type="button" @click="discard">重新载入</button><small>{{dirty?'有未发布的修改':''}} {{base!==node.desired.version?'中心版本已更新，请重新载入':''}}</small></div></fieldset></form></section>
+<p v-if="error" role="alert" class="error banner rule-feedback">{{error}}</p>
+<p v-if="publishNotice" role="status" class="notice rule-feedback">{{publishNotice}}</p>
+<div class="actions"><button class="primary" :disabled="!dirty">发布配置</button><button type="button" @click="discard">重新载入</button><small>{{dirty?'有未发布的修改（共 '+form.rules.length+' 条规则）':''}} {{base!==node.desired.version?'中心版本已更新，请重新载入':''}}</small></div></fieldset></form></section>
 </template></article></main></div></div>
 <dialog ref="userDialog" aria-labelledby="user-dialog-title">
 <h2 id="user-dialog-title">{{userForm.editing?'编辑用户：'+userForm.username:'新建客户用户'}}</h2>
@@ -129,8 +135,23 @@ async function api(path, data) {
   return response.json();
 }
 Vue.createApp({
-  data:()=>({me:{username:'',role:'',note:''},users:[],userNotice:'',userError:'',userForm:{editing:false,username:'',password:'',note:'',nodes:[],disabled:false},page:'网络总览',bills:[],billSort:'total',billDesc:true,billColumns:{up:'上行',down:'下行',total:'合计'},month:'',currentMonth:'',newRole:'A',pair:{},pairCmd:null,pairError:'',copied:'',nodes:[],inventorySearch:'',selected:new Set(),batchMsg:'',convertText:'',importText:'',importError:'',reading:false,fileRead:0,now:Date.now(),id:'',base:'',original:'',form:null,error:'',busy:false,sequence:0,timer:null,newID:'',region:'',regError:'',token:''}),
+  data:()=>({me:{username:'',role:'',note:''},users:[],userNotice:'',userError:'',userForm:{editing:false,username:'',password:'',note:'',nodes:[],disabled:false},page:'网络总览',bills:[],billSort:'total',billDesc:true,billColumns:{up:'上行',down:'下行',total:'合计'},month:'',currentMonth:'',newRole:'A',pair:{},pairCmd:null,pairError:'',copied:'',nodes:[],inventorySearch:'',ruleSearch:'',rulePage:1,rulePageSize:20,publishNotice:'',selected:new Set(),batchMsg:'',convertText:'',importText:'',importError:'',reading:false,fileRead:0,now:Date.now(),id:'',base:'',original:'',form:null,error:'',busy:false,sequence:0,timer:null,newID:'',region:'',regError:'',token:''}),
   computed:{
+    filteredRules(){
+      if(!this.form)return [];
+      const q=this.ruleSearch.trim().toLowerCase();
+      if(!q)return this.form.rules;
+      return this.form.rules.filter(r=>(String(r.port||'')+' '+(r.target||'')+' '+(r.customer||'')+' '+(r.remark||'')).toLowerCase().includes(q));
+    },
+    totalRulePages(){return Math.max(1,Math.ceil(this.filteredRules.length/this.rulePageSize))},
+    safeRulePage(){return Math.min(Math.max(1,this.rulePage),this.totalRulePages)},
+    pagedRules(){
+      const start=(this.safeRulePage-1)*this.rulePageSize;
+      return this.filteredRules.slice(start,start+this.rulePageSize);
+    },
+    ruleRangeStart(){return this.filteredRules.length?(this.safeRulePage-1)*this.rulePageSize+1:0},
+    ruleRangeEnd(){return Math.min(this.safeRulePage*this.rulePageSize,this.filteredRules.length)},
+    filteredSelectedCount(){let n=0;for(const r of this.filteredRules)if(this.selected.has(r))n++;return n},
     isAdmin(){return this.me.role==='admin'},
     tabs(){return this.isAdmin?['网络总览','转发规则','全部节点','用量账单','用户管理']:['网络总览','转发规则','全部节点','用量账单']},
     avatarChar(){return (this.me.username||'C').slice(0,1).toUpperCase()},
@@ -263,7 +284,7 @@ Vue.createApp({
         if(this.form.rules.length+incoming.size-overlap.length>2048)throw Error('合并后超过 2048 条');
         if(overlap.length&&!confirm('覆盖当前草稿的 '+overlap.length+' 个同名端口（'+overlap.slice(0,8).join('、')+'）？'))return;
         this.form.rules=[...this.form.rules.map(r=>incoming.get(r.port)||r),...[...incoming.values()].filter(r=>!existing.has(r.port))];
-        this.selected.clear();this.batchMsg='已导入 '+incoming.size+' 条到草稿，其中覆盖 '+overlap.length+' 条。';this.$refs.importer.close()
+        this.selected.clear();this.ruleSearch='';this.rulePage=this.totalRulePages;this.batchMsg='已导入 '+incoming.size+' 条到草稿（共 '+this.form.rules.length+' 条），其中覆盖 '+overlap.length+' 条，请点击「发布配置」生效。';this.$refs.importer.close()
       }catch(e){this.importError=e instanceof SyntaxError?'JSON 格式错误，请检查括号和逗号。':e.message}
     },
     exportRules(){
@@ -304,9 +325,40 @@ Vue.createApp({
     openNode(n){if(n.role==='B'){this.inventorySearch='';this.page='全部节点'}else this.openRules(n)},
     openRules(n){if(!this.busy&&n.role!=='B'){this.select(n);if(this.id===n.id)this.page='转发规则'}},
     date(s){return s&&!s.startsWith('0001')?new Date(s).toLocaleString():'尚无'},
-    load(){this.selected=new Set();this.batchMsg='';this.$refs.importer?.close();const v=this.node?.desired;this.base=v?.version||'';this.form=v?{rules:v.plan.rules||[],ip:v.plan.ip,ports:v.plan.ports}:null;this.original=JSON.stringify(this.form);this.form=JSON.parse(this.original)},
-    discard(){if(!this.dirty||confirm('放弃未发布的修改？'))this.load()},
-    select(n){if(!n||n.role==='B'||this.busy||this.id===n.id || (this.dirty&&!confirm('放弃未发布的修改？')))return;this.id=n.id;this.load()},
+    ruleIndex(r){return this.form?this.form.rules.indexOf(r):-1},
+    ruleKey(r,i){const idx=this.ruleIndex(r);return idx>=0?idx:i},
+    toggleSelectFiltered(checked){
+      for(const r of this.filteredRules){checked?this.selected.add(r):this.selected.delete(r)}
+    },
+    addRule(){
+      if(!this.form||this.busy)return;
+      this.ruleSearch='';
+      this.publishNotice='';
+      this.form.rules.push({port:null,target:'',udp:false});
+      this.rulePage=Math.max(1,Math.ceil(this.form.rules.length/this.rulePageSize));
+    },
+    removeRule(r){
+      this.selected.delete(r);
+      const idx=this.form.rules.indexOf(r);
+      if(idx>=0)this.form.rules.splice(idx,1);
+      if(this.rulePage>this.totalRulePages)this.rulePage=this.totalRulePages;
+    },
+    validateDraft(){
+      if(!this.form)return null;
+      const seen=new Set();
+      for(let i=0;i<this.form.rules.length;i++){
+        const r=this.form.rules[i],port=Number(r.port);
+        if(!Number.isInteger(port)||port<1||port>65535)return {index:i,message:'第 '+(i+1)+' 条规则的入口端口无效（须为 1–65535）'};
+        if(seen.has(port))return {index:i,message:'入口端口重复：'+port+'（第 '+(i+1)+' 条规则）'};
+        seen.add(port);
+        if(!validEndpoint((r.target||'').trim()))return {index:i,message:'端口 '+port+'（第 '+(i+1)+' 条）的目标地址无效，应为 host:port'};
+      }
+      if(!/^\d+-\d+$/.test((this.form.ports||'').trim()))return {index:-1,message:'UDP 端口范围格式无效'};
+      return null;
+    },
+    load(){this.selected=new Set();this.batchMsg='';this.$refs.importer?.close();const v=this.node?.desired;this.base=v?.version||'';this.form=v?{rules:v.plan.rules||[],ip:v.plan.ip,ports:v.plan.ports}:null;this.original=JSON.stringify(this.form);this.form=JSON.parse(this.original);if(this.rulePage>this.totalRulePages)this.rulePage=this.totalRulePages},
+    discard(){if(!this.dirty||confirm('放弃未发布的修改？')){this.error='';this.publishNotice='';this.load()}},
+    select(n){if(!n||n.role==='B'||this.busy||this.id===n.id || (this.dirty&&!confirm('放弃未发布的修改？')))return;this.id=n.id;this.ruleSearch='';this.rulePage=1;this.publishNotice='';this.load()},
     async refresh(){
       const seq=++this.sequence;
       try{
@@ -321,11 +373,27 @@ Vue.createApp({
         this.bills=bill.rows;this.month=bill.month;this.currentMonth=bill.current;this.nodes=nodes;
         if(me.role==='admin')this.users=users||[];
         this.now=Date.now();
-        if(!this.node){this.id=this.entries[0]?.id||'';this.load()}
+        if(!this.node){this.id=this.entries[0]?.id||'';this.ruleSearch='';this.rulePage=1;this.load()}
         if(!this.dirty&&this.node?.desired?.version!==this.base)this.load()
       }catch(e){this.error=e.message}
     },
-    async publish(){if(!this.node||!this.form||this.busy||(!this.form.rules.length&&!confirm('移除全部映射？')))return;this.busy=true;this.error='';try{await api('/api/publish',{id:this.id,base:this.base,plan:this.form});this.original=JSON.stringify(this.form);await this.refresh()}catch(e){this.error=e.message}finally{this.busy=false}},
+    async publish(){
+      if(!this.node||!this.form||this.busy||(!this.form.rules.length&&!confirm('移除全部映射？')))return;
+      const bad=this.validateDraft();
+      if(bad){
+        this.error=bad.message;this.publishNotice='';
+        if(bad.index>=0){this.ruleSearch='';this.rulePage=Math.floor(bad.index/this.rulePageSize)+1}
+        return;
+      }
+      this.busy=true;this.error='';this.publishNotice='';
+      try{
+        const next=await api('/api/publish',{id:this.id,base:this.base,plan:this.form});
+        if(next?.version)this.base=next.version;
+        this.original=JSON.stringify(this.form);
+        this.publishNotice='已发布 '+this.form.rules.length+' 条规则（版本 '+(next?.version?next.version.slice(0,8):'')+'），等待节点应用。';
+        await this.refresh();
+      }catch(e){this.error=e.message}finally{this.busy=false}
+    },
     openPair(){this.pair={Server:'',ServerIP:'',Client:'',ClientIP:''};this.pairError='';this.pairCmd=null;this.copied='';this.$refs.pairDialog.showModal()},
     async createPair(){this.busy=true;this.pairError='';try{this.pairCmd=await api('/api/pair',this.pair);await this.refresh()}catch(e){this.pairError=e.message}finally{this.busy=false}},
     async copyInstall(role){try{await navigator.clipboard.writeText(this.pairCmd[role]);this.copied=role}catch{this.pairError='请选中上方完整命令复制'}},
