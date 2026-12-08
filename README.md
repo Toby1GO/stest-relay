@@ -7,7 +7,7 @@
 准备一台全新的 Linux amd64 / arm64 服务器，使用 systemd，并安装 bash、curl、OpenSSL 1.1.1+、Python 3 和 sha256sum。在 **C 的 root 终端**执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Toby1GO/stest-relay/v1.3.0/install/center.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Toby1GO/stest-relay/v1.4.0/install/center.sh | bash
 ```
 
 脚本打印 HTTPS 地址和证书指纹。若自动识别的出口 IP 不是面板入口，安装时将末尾改为 `bash -s -- 你的公网IPv4`。使用自签证书时，首次访问请核对终端中的指纹。
@@ -18,9 +18,9 @@ curl -fsSL https://raw.githubusercontent.com/Toby1GO/stest-relay/v1.3.0/install/
 
 在面板点击 **安装一对节点**，填写 A、B 的标识和公网 IPv4。先在 **B 的 root 终端**运行 server 命令；成功后，再在 **A 的 root 终端**运行 client 命令。
 
-v1.3.0 中心直接通过 HTTPS 提供脚本、节点程序和 SHA-256 校验清单。节点安装时只需能访问中心，无需访问 GitHub。关闭弹窗、复制丢失或命令过期后，进入 **全部节点 → 对应节点 → 安装**，即可签发有效期两小时的新命令。只有该节点之前的安装命令失效，不影响已上线的另一端。已安装节点和手动接入节点不提供首次安装命令。
+中心直接通过 HTTPS 提供脚本、节点程序和 SHA-256 校验清单。节点安装时只需能访问中心，无需访问 GitHub。关闭弹窗、复制丢失或命令过期后，进入 **全部节点 → 对应节点 → 安装**，即可签发有效期两小时的新命令。只有该节点之前的安装命令失效，不影响已上线的另一端。已安装节点和手动接入节点不提供首次安装命令。
 
-若中心机器也无法访问 GitHub，可用另一台机器从 [v1.3.0 Release](https://github.com/Toby1GO/stest-relay/releases/tag/v1.3.0) 下载与中心架构匹配的 `stest-center-kit-amd64.tar.gz` 或 `stest-center-kit-arm64.tar.gz`，传到中心并解压。在解压目录以 root 运行 `STEST_PACKAGE_DIR="$PWD" bash ./center.sh 你的公网IPv4`。两种中心包都能安装任一架构的节点。
+若中心机器也无法访问 GitHub，可用另一台机器从 [v1.4.0 Release](https://github.com/Toby1GO/stest-relay/releases/tag/v1.4.0) 下载与中心架构匹配的 `stest-center-kit-amd64.tar.gz` 或 `stest-center-kit-arm64.tar.gz`，传到中心并解压。在解压目录以 root 运行 `STEST_PACKAGE_DIR="$PWD" bash ./center.sh 你的公网IPv4`。两种中心包都能安装任一架构的节点。
 
 ### 3. 开放端口并验证
 
@@ -46,7 +46,7 @@ stest update           # 有变化才下载；只有服务程序变动才会重�
 
 先更新中心 C，再按需要更新 A、B。中心查询 GitHub 最新正式 Release；client 和 server **只访问已配置的中心**，使用安装时保存的中心证书。中心未更新时，节点看到的是中心当前提供的版本。更新工具按签名及 SHA-256 验证本架构的程序，不会重新配对或替换配置、证书和账单。服务更新会短暂中断连接；若重启或健康检查失败，会换回旧程序。只改面板时，节点程序哈希相同就不会重启。多角色同机用 `stest update --role center|client|server`（选择一个角色）。支持安装脚本创建的 systemd 服务，不覆盖自定义部署。
 
-**v1.2.x 首次接入：** 在中心下载与架构匹配的新版离线 kit，解压后以 root 运行 `bash upgrade-center.sh`。该脚本会备份并升级现有中心，同时安装 `stest` 命令。已有 A/B 不需要重新安装服务；中心升级完毕后，在节点执行一次：
+**旧版升级（v1.2.x / v1.3.0 升级到 v1.4.0）：** 因 v1.4.0 更换了发布签名密钥并将节点程序名从旧名称迁移至 `stest-agent` / `stest-exit`，在中心下载与架构匹配的 `v1.4.0` 离线 kit，解压后以 root 运行 `bash upgrade-center.sh`（备份并升级中心，同时安装新版 `stest` 命令）。已有 A/B 无需重装；中心升级完毕后，在各节点执行一次下方命令更新 `stest` CLI，再运行 `stest update` 即可自动原地迁移并重启：
 
 ```bash
 # client 用第一行；server 改为 cd /opt/stest-server

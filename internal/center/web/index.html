@@ -116,7 +116,7 @@
 </template></article></main></div></div>
 <dialog ref="ruleDialog" class="rule-dialog" aria-labelledby="rule-dialog-title">
 <h2 id="rule-dialog-title">添加端口映射</h2>
-<p class="hint">添加到当前节点 <b>{{node?.region||id}}</b> 的草稿顶部，完成后点击「发布配置」生效。</p>
+<p class="hint">添加到当前节点 <b>{{node?.region||id}}</b> 的草稿末尾，完成后点击「发布配置」生效。</p>
 <form @submit.prevent="submitNewRule(false)" novalidate>
 <div class="dialog-grid">
 <label>入口端口 *<input ref="rulePortInput" type="number" min="1" max="65535" inputmode="numeric" required autofocus v-model.trim="ruleDraft.port" :placeholder="'建议 '+suggestedPort"></label>
@@ -511,14 +511,12 @@ Vue.createApp({
       if(quotaBytes>0)item.quotaBytes=quotaBytes;
       if(rateBps>0)item.rateBps=rateBps;
       hydrateRule(item);
-      this.form.rules.unshift(item);
-      this.ruleSearch='';
-      this.rulePage=1;
+      this.form.rules.push(item);
       this.publishNotice='';
-      this.batchMsg='已添加端口 '+port+' 到草稿顶部（共 '+this.form.rules.length+' 条），请点击「发布配置」生效。';
+      this.batchMsg='已添加端口 '+port+' 到草稿（#'+this.form.rules.length+'，共 '+this.form.rules.length+' 条），请点击「发布配置」生效。';
       if(keepOpen){
         this.ruleDraft={port:'',target:'',quotaGiB:this.ruleDraft.quotaGiB,rateMbps:this.ruleDraft.rateMbps,expiresLocal:'',customer:'',remark:'',udp:this.ruleDraft.udp,disabled:false};
-        this.ruleModalNotice='已添加端口 '+port+' 到草稿，可继续填写下一条。';
+        this.ruleModalNotice='已添加端口 '+port+' 到草稿（#'+this.form.rules.length+'），可继续填写下一条。';
         this.$nextTick(()=>this.$refs.rulePortInput?.focus());
       }else{
         this.$refs.ruleDialog.close();
