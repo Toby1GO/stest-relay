@@ -2,10 +2,11 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"maps"
 	"net"
-	mgmt "socks5-go/internal/control"
-
+	"sort"
+	mgmt "stest-relay/internal/control"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,36 +56,61 @@ type binding struct {
 	handle   func(net.Conn)
 	expiry   *time.Timer
 	deadline *time.Time
+	stop     chan struct{}
+	stopOnce sync.Once
+	guard    *portGuard
 }
 type liveForwards struct {
-	mu        sync.Mutex
-	active    map[int]*binding
-	sessions  map[int]map[net.Conn]bool
-	acceptors sync.WaitGroup
-	g         *group
-	base      *client
-	onError   func(error)
+	mu         sync.Mutex
+	active     map[int]*binding
+	sessions   map[int]map[net.Conn]bool
+	acceptors  sync.WaitGroup
+	g          *group
+	base       *client
+	onError    func(error)
+	usage      *usageStore
+	lastPlan   *plan
+	monthTimer *time.Timer
+	closed     bool
+}
+
+func (f *liveForwards) ensureUsageLocked() *usageStore {
+	if f.usage == nil {
+		f.usage, _ = newUsageStore("")
+	}
+	return f.usage
 }
 
 // apply is serialized with Close by the caller. Reserve every new port and
 // persist the candidate before publishing anything. Sessions own their handler.
 func (f *liveForwards) apply(p plan, persist func() error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closed = false
+	return f.applyLocked(p, persist)
+}
+
+func (f *liveForwards) applyLocked(p plan, persist func() error) error {
 	cfg, e := planConfig(p, f.base.cfg)
 	if e != nil {
 		return e
 	}
 	next := &client{cfg: cfg, tls: f.base.tls}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+	usage := f.ensureUsageLocked()
 	added := map[int]*binding{}
 	defer func() {
 		for _, b := range added {
 			b.Close()
 		}
 	}()
+	now := time.Now()
 	wanted := map[int]bool{}
+	hasQuota := false
 	for _, r := range p.Rules {
-		if r.Restricted(time.Now()) {
+		if r.QuotaBytes > 0 {
+			hasQuota = true
+		}
+		if r.Restricted(now) || r.QuotaExceeded(usage.used(r.Port)) {
 			continue
 		}
 		wanted[r.Port] = true
@@ -93,7 +119,7 @@ func (f *liveForwards) apply(p plan, persist func() error) error {
 			if e != nil {
 				return fmt.Errorf("端口 %d: %w", r.Port, e)
 			}
-			added[r.Port] = &binding{Listener: listener{l, f.g}}
+			added[r.Port] = &binding{Listener: listener{l, f.g}, stop: make(chan struct{})}
 		}
 	}
 	if persist != nil {
@@ -101,6 +127,9 @@ func (f *liveForwards) apply(p plan, persist func() error) error {
 			return e
 		}
 	}
+	copied := p
+	copied.Rules = append([]mapping(nil), p.Rules...)
+	f.lastPlan = &copied
 	if f.active == nil {
 		f.active = map[int]*binding{}
 	}
@@ -117,18 +146,28 @@ func (f *liveForwards) apply(p plan, persist func() error) error {
 			f.acceptors.Add(1)
 			go f.accept(r.Port, b)
 		}
-		m := fixedTarget{strconv.Itoa(r.Port), strings.TrimSpace(r.Target)}
-		b.handle = func(c net.Conn) { next.forward(c, m) }
+		port := r.Port
+		if b.guard == nil {
+			b.guard = newPortGuard(port, usage, b.stop, r.QuotaBytes, r.RateBps, func() {
+				f.enforceQuota(port, b)
+			})
+		} else {
+			b.guard.configure(r.QuotaBytes, r.RateBps)
+		}
+		guard := b.guard
+		m := fixedTarget{strconv.Itoa(port), strings.TrimSpace(r.Target)}
+		b.handle = func(c net.Conn) { next.forward(c, m, guard) }
 		if b.expiry != nil {
 			b.expiry.Stop()
+			b.expiry = nil
 		}
 		b.deadline = r.ExpiresAt
 		if deadline := r.ExpiresAt; deadline != nil {
 			b.expiry = time.AfterFunc(time.Until(*deadline), func() {
 				f.mu.Lock()
 				defer f.mu.Unlock()
-				if f.active[r.Port] == b && b.deadline == deadline {
-					f.stopPort(r.Port, true)
+				if !f.closed && f.active[port] == b && b.deadline == deadline {
+					f.stopPort(port, true)
 				}
 			})
 		}
@@ -138,7 +177,96 @@ func (f *liveForwards) apply(p plan, persist func() error) error {
 			f.stopPort(port, false)
 		}
 	}
+	f.scheduleMonthResetLocked(hasQuota, now)
 	return nil
+}
+
+func (f *liveForwards) scheduleMonthResetLocked(hasQuota bool, now time.Time) {
+	if f.monthTimer != nil {
+		f.monthTimer.Stop()
+		f.monthTimer = nil
+	}
+	if !hasQuota || f.closed {
+		return
+	}
+	delay := time.Until(mgmt.NextMonthStart(now)) + time.Second
+	if delay < time.Second {
+		delay = time.Second
+	}
+	f.monthTimer = time.AfterFunc(delay, func() {
+		f.reconcile()
+	})
+}
+
+func (f *liveForwards) enforceQuota(port int, b *binding) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed || f.active[port] != b || b.guard == nil {
+		return
+	}
+	if b.guard.exceeded() {
+		log.Printf("port %d reached monthly quota (%d bytes), stopping mapping", port, b.guard.quota.Load())
+		f.stopPort(port, true)
+	}
+}
+
+func (f *liveForwards) reconcile() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reconcileLocked()
+}
+
+func (f *liveForwards) reconcileLocked() {
+	if f.closed || f.lastPlan == nil {
+		return
+	}
+	usage := f.ensureUsageLocked()
+	now := time.Now()
+	changed := false
+	for _, r := range f.lastPlan.Rules {
+		shouldRun := !r.Restricted(now) && !r.QuotaExceeded(usage.used(r.Port))
+		running := f.active[r.Port] != nil
+		if shouldRun != running {
+			changed = true
+			break
+		}
+	}
+	if changed {
+		if e := f.applyLocked(*f.lastPlan, nil); e != nil {
+			log.Printf("quota reconcile: %v", e)
+		}
+	}
+}
+
+func (f *liveForwards) syncUsage(month string, remote map[int]int64) {
+	f.mu.Lock()
+	usage := f.ensureUsageLocked()
+	if len(remote) > 0 || month != "" {
+		usage.merge(month, remote)
+	}
+	f.reconcileLocked()
+	f.mu.Unlock()
+	if err := usage.save(); err != nil {
+		log.Printf("usage save: %v", err)
+	}
+}
+
+func (f *liveForwards) exhaustedPorts() []int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lastPlan == nil {
+		return nil
+	}
+	usage := f.ensureUsageLocked()
+	now := time.Now()
+	var out []int
+	for _, r := range f.lastPlan.Rules {
+		if !r.Restricted(now) && r.QuotaExceeded(usage.used(r.Port)) {
+			out = append(out, r.Port)
+		}
+	}
+	sort.Ints(out)
+	return out
 }
 
 // Called with mu held. Normal mapping removal drains existing sessions.
@@ -147,6 +275,10 @@ func (f *liveForwards) stopPort(port int, disconnect bool) {
 		delete(f.active, port)
 		if b.expiry != nil {
 			b.expiry.Stop()
+			b.expiry = nil
+		}
+		if disconnect {
+			b.stopOnce.Do(func() { close(b.stop) })
 		}
 		b.Close()
 	}
@@ -164,7 +296,8 @@ func (f *liveForwards) accept(port int, b *binding) {
 		active := f.active[port] == b
 		h := b.handle
 		expired := b.deadline != nil && !time.Now().Before(*b.deadline)
-		if active && !expired && e == nil {
+		exceeded := b.guard != nil && b.guard.exceeded()
+		if active && !expired && !exceeded && e == nil {
 			if f.sessions == nil {
 				f.sessions = map[int]map[net.Conn]bool{}
 			}
@@ -184,7 +317,7 @@ func (f *liveForwards) accept(port int, b *binding) {
 			c.Close()
 			return
 		}
-		if expired {
+		if expired || exceeded {
 			c.Close()
 			continue
 		}
@@ -206,15 +339,29 @@ func (f *liveForwards) accept(port int, b *binding) {
 }
 func (f *liveForwards) close() {
 	f.mu.Lock()
+	f.closed = true
+	if f.monthTimer != nil {
+		f.monthTimer.Stop()
+		f.monthTimer = nil
+	}
 	for p := range f.active {
 		f.stopPort(p, false)
 	}
+	usage := f.usage
 	f.mu.Unlock()
 	f.acceptors.Wait()
+	if usage != nil {
+		_ = usage.save()
+	}
 }
 func (f *liveForwards) revoke() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.lastPlan = nil
+	if f.monthTimer != nil {
+		f.monthTimer.Stop()
+		f.monthTimer = nil
+	}
 	for port := range f.active {
 		f.stopPort(port, true)
 	}

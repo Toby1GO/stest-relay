@@ -16,12 +16,15 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"socks5-go/install"
-	"socks5-go/internal/control"
+	"slices"
 	"sort"
+	"strconv"
+	"stest-relay/install"
+	"stest-relay/internal/control"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 //go:embed web/vue.global.prod.js
@@ -51,8 +54,9 @@ type managedNode struct {
 type heartbeat = control.Heartbeat
 type observed struct {
 	heartbeat
-	Seen       time.Time `json:"seen"`
-	PortPolicy bool      `json:"portPolicy"`
+	Seen          time.Time `json:"seen"`
+	PortPolicy    bool      `json:"portPolicy"`
+	TrafficPolicy bool      `json:"trafficPolicy"`
 }
 type center struct {
 	bootstrapURL, pin, centerPEM string
@@ -72,8 +76,18 @@ func nonce() (string, error) {
 }
 func digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
+func shortID(s string) string {
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
+}
+
 func readBody(w http.ResponseWriter, r *http.Request, v any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	return readBodyLimit(w, r, v, 1<<20)
+}
+func readBodyLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	if e := dec.Decode(v); e != nil {
 		return e
@@ -271,6 +285,7 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/nodes" && r.Method == "GET":
 		type row struct {
 			Usage          *control.Bytes `json:"usage,omitempty"`
+			PortUsage      map[int]int64  `json:"portUsage,omitempty"`
 			Host           string         `json:"host,omitempty"`
 			Peer           string         `json:"peer,omitempty"`
 			SharedWith     []string       `json:"sharedWith,omitempty"`
@@ -288,6 +303,7 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		rows := []row{}
 		usage := map[string]*control.Bytes{}
+		portUsage := map[string]map[int]int64{}
 		month := control.Month(time.Now())
 		for k, b := range c.book.Counters {
 			parts := strings.Split(k, "/")
@@ -303,6 +319,14 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				usage[id].Up += b.Up
 				usage[id].Down += b.Down
+			}
+			if allowed == nil || allowed[parts[2]] {
+				if p, pe := strconv.Atoi(parts[3]); pe == nil && p > 0 && p <= 65535 {
+					if portUsage[parts[2]] == nil {
+						portUsage[parts[2]] = map[int]int64{}
+					}
+					portUsage[parts[2]][p] += b.Up + b.Down
+				}
 			}
 		}
 		for _, n := range c.nodes {
@@ -321,7 +345,7 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			n.Secret = ""
 			n.Install = nil
 			s := c.live[n.ID]
-			rows = append(rows, row{Usage: usage[n.ID], Host: host, Peer: peer, SharedWith: owners[n.ID], PendingInstall: pending, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
+			rows = append(rows, row{Usage: usage[n.ID], PortUsage: portUsage[n.ID], Host: host, Peer: peer, SharedWith: owners[n.ID], PendingInstall: pending, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 		jsonOut(w, rows)
@@ -330,10 +354,11 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var in struct{ ID, Region, Role string }
-		if readBody(w, r, &in) != nil || !control.NodeID.MatchString(in.ID) || (in.Role != "" && in.Role != "A" && in.Role != "B") || len(in.Region) > 200 {
-			http.Error(w, "节点标识须为 1–64 位字母、数字、下划线或短横线", 400)
+		if readBody(w, r, &in) != nil || !control.NodeID.MatchString(in.ID) || (in.Role != "" && in.Role != "A" && in.Role != "B") || utf8.RuneCountInString(strings.TrimSpace(in.Region)) > 80 {
+			http.Error(w, "节点标识须为 1–64 位字母、数字、下划线或短横线，区域名称最多 80 字", 400)
 			return
 		}
+		in.Region = strings.TrimSpace(in.Region)
 		if _, ok := c.nodes[in.ID]; ok {
 			http.Error(w, "节点标识已存在", 409)
 			return
@@ -414,15 +439,19 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "请等待支持端口策略的 A 上报后再发布", 409)
 			return
 		}
+		if !c.live[n.ID].TrafficPolicy && needsTrafficPolicy(in.Plan) {
+			http.Error(w, "请先将入口节点 A 更新至支持流量限额与限速的版本后再发布", 409)
+			return
+		}
 		v, e := nonce()
 		if e != nil {
 			http.Error(w, e.Error(), 500)
 			return
 		}
 		n.Desired = &revision{Version: v, Plan: in.Plan}
-		msg := "已发布 " + v[:8] + "，等待 A 应用"
+		msg := "已发布 " + shortID(v) + "，等待 A 应用"
 		if !sess.Admin {
-			msg = "已发布 " + v[:8] + "（用户 " + sess.Username + "），等待 A 应用"
+			msg = "已发布 " + shortID(v) + "（用户 " + sess.Username + "），等待 A 应用"
 		}
 		if e = c.commit(n, msg); e != nil {
 			http.Error(w, e.Error(), 500)
@@ -443,11 +472,11 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var h heartbeat
-	if e := readBody(w, r, &h); e != nil {
+	if e := readBodyLimit(w, r, &h, 4<<20); e != nil {
 		http.Error(w, e.Error(), 400)
 		return
 	}
-	if len(h.Error) > 2048 || len(h.B) > 512 {
+	if len(h.Error) > 2048 || len(h.B) > 512 || len(h.Exhausted) > 2048 {
 		http.Error(w, "状态过长", 400)
 		return
 	}
@@ -466,13 +495,16 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		n.Desired = &revision{Version: v, Plan: *h.Initial}
-		if e = c.commit(n, "已导入 A 现有映射 "+v[:8]); e != nil {
+		if e = c.commit(n, "已导入 A 现有映射 "+shortID(v)); e != nil {
 			http.Error(w, e.Error(), 500)
 			return
 		}
 	}
+	now := time.Now()
+	month := control.Month(now)
+	portUsage := c.nodePortUsageLocked(n.ID, month)
 	for _, rule := range n.Desired.Plan.Rules {
-		if !rule.Restricted(time.Now()) {
+		if !rule.Restricted(now) && !rule.QuotaExceeded(portUsage[rule.Port]) && !slices.Contains(h.Exhausted, rule.Port) {
 			c.scheduleProbe(n, r, rule.Port)
 			break
 		}
@@ -485,16 +517,29 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 	h.Initial = nil
 	prev := c.live[n.ID]
 	if h.Tried == n.Desired.Version && (prev.Tried != h.Tried || prev.Error != h.Error) {
-		msg := "已生效 " + h.Tried[:8]
+		msg := "已生效 " + shortID(h.Tried)
 		if h.Error != "" {
-			msg = "应用失败 " + h.Tried[:8] + "：" + h.Error
+			msg = "应用失败 " + shortID(h.Tried) + "：" + h.Error
 		}
 		if e := c.commit(c.nodes[n.ID], msg); e != nil {
 			http.Error(w, e.Error(), 500)
 			return
 		}
 	}
-	c.live[n.ID] = observed{h, time.Now().UTC(), r.Header.Get("X-Port-Policy") == "1"}
+	policyVer, _ := strconv.Atoi(r.Header.Get("X-Port-Policy"))
+	c.live[n.ID] = observed{
+		heartbeat:     h,
+		Seen:          now.UTC(),
+		PortPolicy:    policyVer >= 1,
+		TrafficPolicy: policyVer >= 2,
+	}
+	resp := map[string]any{}
+	if policyVer >= 2 {
+		resp["month"] = month
+		if len(portUsage) > 0 {
+			resp["usage"] = portUsage
+		}
+	}
 	if needsPolicy(n.Desired.Plan) && !c.live[n.ID].PortPolicy {
 		// Old agents ignore policy fields. Send only unrestricted rules, and
 		// withhold scheduled rules until this agent supports local expiry.
@@ -502,22 +547,37 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		safe.Version = "compat-" + safe.Version
 		safe.Plan.Rules = nil
 		for _, rule := range n.Desired.Plan.Rules {
-			if !rule.Disabled && rule.ExpiresAt == nil {
+			if !rule.Disabled && rule.ExpiresAt == nil && !rule.QuotaExceeded(portUsage[rule.Port]) {
 				safe.Plan.Rules = append(safe.Plan.Rules, rule)
 			}
 		}
 		if safe.Version != h.Applied {
-			jsonOut(w, map[string]any{"desired": safe})
-		} else {
-			jsonOut(w, struct{}{})
+			resp["desired"] = safe
 		}
+		jsonOut(w, resp)
+		return
+	}
+	if needsTrafficPolicy(n.Desired.Plan) && !c.live[n.ID].TrafficPolicy {
+		// Level-1 agents enforce Disabled/ExpiresAt but ignore QuotaBytes/RateBps;
+		// withhold rules already over monthly quota until upgraded.
+		safe := *n.Desired
+		safe.Version = "compat2-" + safe.Version
+		safe.Plan.Rules = nil
+		for _, rule := range n.Desired.Plan.Rules {
+			if !rule.QuotaExceeded(portUsage[rule.Port]) {
+				safe.Plan.Rules = append(safe.Plan.Rules, rule)
+			}
+		}
+		if safe.Version != h.Applied {
+			resp["desired"] = safe
+		}
+		jsonOut(w, resp)
 		return
 	}
 	if n.Desired.Version != h.Applied {
-		jsonOut(w, map[string]any{"desired": n.Desired})
-		return
+		resp["desired"] = n.Desired
 	}
-	jsonOut(w, struct{}{})
+	jsonOut(w, resp)
 }
 func needsPolicy(p plan) bool {
 	for _, rule := range p.Rules {
@@ -526,6 +586,27 @@ func needsPolicy(p plan) bool {
 		}
 	}
 	return false
+}
+func needsTrafficPolicy(p plan) bool {
+	for _, rule := range p.Rules {
+		if rule.QuotaBytes > 0 || rule.RateBps > 0 {
+			return true
+		}
+	}
+	return false
+}
+func (c *center) nodePortUsageLocked(nodeID, month string) map[int]int64 {
+	out := map[int]int64{}
+	for k, b := range c.book.Counters {
+		parts := strings.Split(k, "/")
+		if len(parts) != 4 || parts[1] != month || parts[2] != nodeID {
+			continue
+		}
+		if p, pe := strconv.Atoi(parts[3]); pe == nil && p > 0 && p <= 65535 {
+			out[p] += b.Up + b.Down
+		}
+	}
+	return out
 }
 
 func New(path, password string) (http.Handler, error) {
@@ -560,7 +641,10 @@ func Run(ctx context.Context, args []string) error {
 	if e := fs.Parse(args); e != nil {
 		return e
 	}
-	pw := os.Getenv("SOCKS_CENTER_PASSWORD")
+	pw := os.Getenv("STEST_CENTER_PASSWORD")
+	if pw == "" {
+		pw = os.Getenv("SOCKS_CENTER_PASSWORD")
+	}
 	host, _, e := net.SplitHostPort(*addr)
 	if e != nil {
 		return e

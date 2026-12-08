@@ -8,18 +8,29 @@ import (
 	"time"
 )
 
+const (
+	MaxQuotaBytes int64 = 1 << 50         // 1 PiB per mapping per month
+	MaxRateBps    int64 = 125_000_000_000 // 1,000,000 Mbps
+)
+
 type Mapping struct {
-	Customer  string     `json:"customer,omitempty"`
-	Remark    string     `json:"remark,omitempty"`
-	Port      int        `json:"port"`
-	Target    string     `json:"target"`
-	UDP       bool       `json:"udp"`
-	Disabled  bool       `json:"disabled,omitempty"`
-	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
+	Customer   string     `json:"customer,omitempty"`
+	Remark     string     `json:"remark,omitempty"`
+	Port       int        `json:"port"`
+	Target     string     `json:"target"`
+	UDP        bool       `json:"udp"`
+	Disabled   bool       `json:"disabled,omitempty"`
+	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
+	QuotaBytes int64      `json:"quotaBytes,omitempty"`
+	RateBps    int64      `json:"rateBps,omitempty"`
 }
 
 func (m Mapping) Restricted(now time.Time) bool {
 	return m.Disabled || (m.ExpiresAt != nil && !now.Before(*m.ExpiresAt))
+}
+
+func (m Mapping) QuotaExceeded(used int64) bool {
+	return m.QuotaBytes > 0 && used >= m.QuotaBytes
 }
 
 type Plan struct {
@@ -33,17 +44,18 @@ type Revision struct {
 	Plan    Plan   `json:"plan"`
 }
 type Heartbeat struct {
-	Applied string `json:"applied"`
-	Tried   string `json:"tried"`
-	Error   string `json:"error"`
-	B       string `json:"b"`
-	Initial *Plan  `json:"initial,omitempty"`
+	Applied   string `json:"applied"`
+	Tried     string `json:"tried"`
+	Error     string `json:"error"`
+	B         string `json:"b"`
+	Initial   *Plan  `json:"initial,omitempty"`
+	Exhausted []int  `json:"exhausted,omitempty"`
 }
 
 var NodeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func SaveJSON(path string, v any) error {
-	f, e := os.CreateTemp(filepath.Dir(path), ".socks-state-*")
+	f, e := os.CreateTemp(filepath.Dir(path), ".stest-state-*")
 	if e != nil {
 		return e
 	}

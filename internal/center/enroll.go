@@ -12,8 +12,8 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"socks5-go/install"
-	"socks5-go/internal/control"
+	"stest-relay/install"
+	"stest-relay/internal/control"
 	"strings"
 	"time"
 )

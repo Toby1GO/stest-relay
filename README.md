@@ -1,6 +1,6 @@
 # STest Relay
 
-一个中心面板（C）管理多对入口 client（A）和出口 server（B），支持 TCP、SOCKS5 UDP、规则热更新与按端口计量。
+一个中心面板（C）管理多对入口节点（A，`stest-agent`）和出口节点（B，`stest-exit`），支持 TCP、SOCKS5 UDP、规则热更新、按端口流量限额与限速、按端口月度计量及客户子账号分权管理。
 
 ### 1. 安装中心面板
 
@@ -33,7 +33,7 @@ v1.3.0 中心直接通过 HTTPS 提供脚本、节点程序和 SHA-256 校验清
 
 如需显示中心探测延迟，允许 C 访问 A 的入口及 B 的 8001。在 **全部节点** 确认 A、B 在线，进入 **转发规则** 选择 A、添加并发布映射，再用客户端连接 A 的 IP 和入口端口。
 
-服务名：C 为 `stest-center`，A 为 `stest-agent`，B 为 `stest-exit`。遇到启动问题可执行 `journalctl -u 服务名 -n 40 --no-pager`。安装脚本面向新服务器，不覆盖现有部署。
+服务名与程序名：C 为 `stest-center`，A 为 `stest-agent`（位于 `/opt/stest-client/stest-agent`），B 为 `stest-exit`（位于 `/opt/stest-server/stest-exit`），节点发布产物为 `stest-node-linux-{amd64,arm64}`。遇到启动问题可执行 `journalctl -u 服务名 -n 40 --no-pager`。安装脚本面向新服务器，不覆盖现有部署。
 
 ### 4. 检查和更新（从 v1.3.0 起）
 

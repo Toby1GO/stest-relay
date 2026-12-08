@@ -244,20 +244,20 @@ th[aria-sort=descending] .sort-btn,th[aria-sort=ascending] .sort-btn,.bill-mobil
 }
 .format-box {padding:12px;margin:15px 0;border:1px solid var(--line);border-radius:10px;background:#f5f8ff}
 .format-box legend {font-weight:600}.format-box small {display:block}
-/* Fit the five inputs to the rules panel without triggering Chromium fieldset container-query collapse. */
+/* Fit rule inputs cleanly without triggering Chromium fieldset container-query collapse. */
 .rules-page article {container-type:inline-size}
 .rule-fields {grid-template-columns:minmax(0,1fr);gap:8px;margin:8px 0}
-@container (min-width:420px) {
+@container (min-width:440px) {
   .rule-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
-  .rule-fields label:last-child {grid-column:1/-1}
+  .rule-fields .span-wide {grid-column:1/-1}
 }
-@container (min-width:630px) {
-  .rule-fields {grid-template-columns:80px minmax(130px,1fr) minmax(190px,1fr)}
-  .rule-fields label:last-child {grid-column:span 2}
+@container (min-width:720px) {
+  .rule-fields {grid-template-columns:96px minmax(170px,1.5fr) 205px minmax(110px,.9fr)}
+  .rule-fields .span-wide {grid-column:span 2}
 }
-@container (min-width:830px) {
-  .rule-fields {grid-template-columns:76px minmax(138px,1.25fr) 205px minmax(96px,.8fr) minmax(130px,1.4fr)}
-  .rule-fields label:last-child {grid-column:auto}
+@container (min-width:1020px) {
+  .rule-fields {grid-template-columns:92px minmax(170px,1.4fr) 205px 128px 124px minmax(105px,.85fr) minmax(135px,1.2fr)}
+  .rule-fields .span-wide {grid-column:auto}
 }
 dialog:modal {overscroll-behavior:contain}
 dialog::backdrop {overflow:hidden;overscroll-behavior:contain}
@@ -299,4 +299,28 @@ dialog::backdrop {overflow:hidden;overscroll-behavior:contain}
   .rule-toolbar .toolbar-actions button {flex:1 1 auto}
   .pager {gap:8px}
   .pager-controls {width:100%;justify-content:space-between}
+}
+.rule-dialog {width:min(580px,94vw)}
+.rule-dialog .dialog-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px;margin-top:8px}
+.rule-dialog .dialog-grid label {margin:0}
+.rule-dialog .dialog-grid .full-row {grid-column:1/-1}
+.rule-dialog .dialog-toggles {display:flex;flex-wrap:wrap;gap:16px;margin-top:14px}
+.rule-dialog .dialog-toggles .check-inline {margin-top:0}
+.field-hint {display:block;margin-top:3px;font-size:11px;color:var(--muted)}
+.rule-meta {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:6px 0 2px}
+.quota-bar {display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
+.quota-track {display:inline-block;width:64px;height:6px;border-radius:99px;background:#e4e9f2;overflow:hidden;vertical-align:middle}
+.quota-fill {display:block;height:100%;background:var(--accent);border-radius:99px}
+.quota-fill.warn {background:#d98218}
+.quota-fill.over {background:#c63b3b}
+.badge.over {background:#fdecec;color:#a32626}
+.badge.over::before {background:#d13b3b}
+.bill-summary {display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;margin:10px 0 12px;padding:10px 14px;border-radius:10px;background:#f2f6fb;font-size:13px}
+.bill-summary span {color:var(--muted)}
+.bill-summary b {color:#181b24;margin-left:4px;font-variant-numeric:tabular-nums}
+.bill-cell-stack {display:inline-flex;flex-direction:column;align-items:flex-end;gap:3px}
+.bill-cell-stack small {font-size:11px;color:var(--muted)}
+@media(max-width:640px){
+  .rule-dialog .dialog-grid {grid-template-columns:minmax(0,1fr)}
+  .bill-cell-stack {align-items:flex-start}
 }

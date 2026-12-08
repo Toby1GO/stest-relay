@@ -17,7 +17,7 @@ fetch_binary(){
 
 [[ $# == 5 ]] || die 'Copy the complete node command from your center'
 role=$1;url=$2;pin=$3;id=$4;ticket=$5
-case $role in server) unit=stest-exit.service;mode=server;; client) unit=stest-agent.service;mode='client -config proxy.properties forward';; *)die 'Invalid role';;esac
+case $role in server) unit=stest-exit.service;bin=stest-exit;mode=server;; client) unit=stest-agent.service;bin=stest-agent;mode='client -config proxy.properties forward';; *)die 'Invalid role';;esac
 [[ $url == https://* && $pin == sha256//* && $ticket =~ ^[0-9a-f]{48}$ && $id =~ ^[a-zA-Z0-9_-]{1,64}$ ]] || die 'Invalid installation parameters'
 dir=/opt/stest-$role
 for path in "$dir" /root/stest/proxy.properties; do
@@ -26,7 +26,7 @@ done
 if systemctl cat "$unit" >/dev/null 2>&1; then
  die "Cannot install $role: $unit already exists. Inspect it with: systemctl status $unit --no-pager"
 fi
-fetch_binary socks5-go
+fetch_binary stest-node
 curl -kfsS --pinnedpubkey "$pin" --retry 3 "$url/install/files/stest" -o "$tmp/stest"
 python3 "$tmp/stest" install-cli
 printf '{"id":"%s","role":"%s"}' "$id" "$role" > "$tmp/request"
@@ -51,7 +51,7 @@ PY
 fi
 # Keep a recoverable installation if service start or certificate registration fails.
 mkdir -m700 "$dir"
-install -m755 "$tmp/socks5-go-linux-$arch" "$dir/socks5-go"
+install -m755 "$tmp/stest-node-linux-$arch" "$dir/$bin"
 install -m600 proxy.properties server.crt management-center.crt "$dir/"
 if [[ $role == server ]];then install -m600 server.key "$dir/";fi
 cat >"/etc/systemd/system/$unit" <<UNIT
@@ -61,7 +61,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=$dir
 Environment=SSL_CERT_FILE=$dir/management-center.crt
-ExecStart=$dir/socks5-go $mode
+ExecStart=$dir/$bin $mode
 Restart=on-failure
 RestartSec=5
 UMask=0077

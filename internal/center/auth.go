@@ -1,6 +1,7 @@
 package center
 
 import (
+	"bytes"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -12,8 +13,8 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"socks5-go/internal/control"
 	"sort"
+	"stest-relay/internal/control"
 	"strings"
 	"sync"
 	"time"
@@ -153,11 +154,7 @@ func (s *sessions) revokeUserLocked(username string) {
 		}
 	}
 }
-func (s *sessions) gate(w http.ResponseWriter, r *http.Request) (sessionInfo, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	id := sessionID(r)
+func (s *sessions) sessionStateLocked(id string, now time.Time) (sessionInfo, bool) {
 	sess, exists := s.tokens[id]
 	active := exists && now.Before(sess.Expires)
 	if active && !sess.Admin {
@@ -167,7 +164,185 @@ func (s *sessions) gate(w http.ResponseWriter, r *http.Request) (sessionInfo, bo
 			active = false
 		}
 	}
+	return sess, active
+}
+func (s *sessions) handleChange(w http.ResponseWriter, r *http.Request, id string, in struct{ Username, Password string }) {
+	s.mu.Lock()
+	sess, active := s.sessionStateLocked(id, time.Now())
+	if !active || !sess.Admin || !s.cred.Initial {
+		s.mu.Unlock()
+		http.Error(w, "请重新登录", 401)
+		return
+	}
+	if !control.NodeID.MatchString(in.Username) || len(in.Username) < 3 || strings.EqualFold(in.Username, "admin") || len([]rune(in.Password)) < 12 || strings.EqualFold(in.Password, in.Username) {
+		s.mu.Unlock()
+		http.Error(w, "请更换账号及密码：账号 3–64 位字母、数字、下划线或短横线；新密码至少 12 个字符。", 400)
+		return
+	}
+	for name := range s.users {
+		if strings.EqualFold(name, in.Username) {
+			s.mu.Unlock()
+			http.Error(w, "该账号已被客户使用，请更换账号", 409)
+			return
+		}
+	}
+	credSnap := s.cred
+	s.mu.Unlock()
+
+	if matches(credSnap, in.Password) {
+		http.Error(w, "请更换账号及密码：账号 3–64 位字母、数字、下划线或短横线；新密码至少 12 个字符。", 400)
+		return
+	}
+	next, e := makeCredential(in.Username, in.Password, false)
+	if e != nil {
+		http.Error(w, "保存失败", 500)
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, active = s.sessionStateLocked(id, time.Now())
+	if !active || !sess.Admin || !s.cred.Initial || !bytes.Equal(s.cred.Hash, credSnap.Hash) {
+		http.Error(w, "请重新登录", 401)
+		return
+	}
+	for name := range s.users {
+		if strings.EqualFold(name, in.Username) {
+			http.Error(w, "该账号已被客户使用，请更换账号", 409)
+			return
+		}
+	}
+	if control.SaveJSON(s.path, next) != nil {
+		http.Error(w, "保存失败", 500)
+		return
+	}
+	s.cred = next
+	clear(s.tokens)
+	clear(s.attempts)
+	cookie(w, r, "", -1)
+	jsonOut(w, struct{}{})
+}
+func (s *sessions) handleLogin(w http.ResponseWriter, r *http.Request, id string, in struct{ Username, Password string }) {
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	now := time.Now()
+	s.mu.Lock()
+	for k, v := range s.attempts {
+		if !now.Before(v.Until) {
+			delete(s.attempts, k)
+		}
+	}
+	a := s.attempts[ip]
+	if a.N >= 8 || len(s.attempts) >= 4096 {
+		s.mu.Unlock()
+		http.Error(w, "尝试过多，请稍后再试", 429)
+		return
+	}
+	var isAdmin, hasCandidate bool
+	var salt, hash []byte
+	if in.Username == s.cred.Username {
+		isAdmin, hasCandidate = true, true
+		salt, hash = append([]byte(nil), s.cred.Salt...), append([]byte(nil), s.cred.Hash...)
+	} else if u, ok := s.users[in.Username]; ok {
+		hasCandidate = true
+		salt, hash = append([]byte(nil), u.Salt...), append([]byte(nil), u.Hash...)
+	}
+	s.mu.Unlock()
+
+	matched := hasCandidate && matchesHash(salt, hash, in.Password)
+
+	now = time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.attempts {
+		if !now.Before(v.Until) {
+			delete(s.attempts, k)
+		}
+	}
+	a = s.attempts[ip]
+	if a.N >= 8 || len(s.attempts) >= 4096 {
+		http.Error(w, "尝试过多，请稍后再试", 429)
+		return
+	}
+	var nextSess sessionInfo
+	var needChange bool
+	if isAdmin {
+		if !matched || in.Username != s.cred.Username || !bytes.Equal(s.cred.Hash, hash) {
+			if a.N == 0 {
+				a.Until = now.Add(5 * time.Minute)
+			}
+			a.N++
+			s.attempts[ip] = a
+			http.Error(w, "账号或密码错误", 401)
+			return
+		}
+		needChange = s.cred.Initial
+		ttl := 8 * time.Hour
+		if needChange {
+			ttl = 10 * time.Minute
+		}
+		nextSess = sessionInfo{Username: s.cred.Username, Admin: true, Expires: now.Add(ttl)}
+	} else {
+		u, ok := s.users[in.Username]
+		if !matched || !ok || !bytes.Equal(u.Hash, hash) {
+			if a.N == 0 {
+				a.Until = now.Add(5 * time.Minute)
+			}
+			a.N++
+			s.attempts[ip] = a
+			http.Error(w, "账号或密码错误", 401)
+			return
+		}
+		if u.Disabled {
+			http.Error(w, "该账号已被停用，请联系管理员", 403)
+			return
+		}
+		nextSess = sessionInfo{Username: u.Username, Admin: false, Expires: now.Add(8 * time.Hour)}
+	}
+	delete(s.attempts, ip)
+	for k, v := range s.tokens {
+		if !now.Before(v.Expires) {
+			delete(s.tokens, k)
+		}
+	}
+	key, e := nonce()
+	if e != nil {
+		http.Error(w, "无法登录", 500)
+		return
+	}
+	delete(s.tokens, id)
+	s.tokens[digest(key)] = nextSess
+	cookie(w, r, key, int(time.Until(nextSess.Expires).Seconds()))
+	role := "user"
+	if nextSess.Admin {
+		role = "admin"
+	}
+	jsonOut(w, map[string]any{"change": needChange, "role": role, "username": nextSess.Username})
+}
+func (s *sessions) gate(w http.ResponseWriter, r *http.Request) (sessionInfo, bool) {
 	path := r.URL.Path
+	id := sessionID(r)
+	if path == "/auth/login" || path == "/auth/change" {
+		if r.Method != "POST" || r.Header.Get("X-Center-Request") != "1" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			http.Error(w, "无效请求", 403)
+			return sessionInfo{}, false
+		}
+		var in struct{ Username, Password string }
+		r.Body = http.MaxBytesReader(w, r.Body, 8192)
+		if readBody(w, r, &in) != nil || len(in.Password) > 512 {
+			http.Error(w, "输入无效", 400)
+			return sessionInfo{}, false
+		}
+		in.Username = strings.TrimSpace(in.Username)
+		if path == "/auth/change" {
+			s.handleChange(w, r, id, in)
+		} else {
+			s.handleLogin(w, r, id, in)
+		}
+		return sessionInfo{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, active := s.sessionStateLocked(id, time.Now())
 	if path == "/login" && r.Method == "GET" {
 		if active && (!sess.Admin || !s.cred.Initial) {
 			http.Redirect(w, r, "/", 303)
@@ -186,112 +361,11 @@ func (s *sessions) gate(w http.ResponseWriter, r *http.Request) (sessionInfo, bo
 			http.Error(w, "无效请求", 403)
 			return sessionInfo{}, false
 		}
-		switch path {
-		case "/auth/logout":
+		if path == "/auth/logout" {
 			delete(s.tokens, id)
 			cookie(w, r, "", -1)
 			jsonOut(w, struct{}{})
-		case "/auth/login", "/auth/change":
-			var in struct{ Username, Password string }
-			if path == "/auth/change" && (!active || !sess.Admin || !s.cred.Initial) {
-				http.Error(w, "请重新登录", 401)
-				return sessionInfo{}, false
-			}
-			r.Body = http.MaxBytesReader(w, r.Body, 8192)
-			if readBody(w, r, &in) != nil || len(in.Password) > 512 {
-				http.Error(w, "输入无效", 400)
-				return sessionInfo{}, false
-			}
-			in.Username = strings.TrimSpace(in.Username)
-			if path == "/auth/change" {
-				if !control.NodeID.MatchString(in.Username) || len(in.Username) < 3 || strings.EqualFold(in.Username, "admin") || len([]rune(in.Password)) < 12 || strings.EqualFold(in.Password, in.Username) || matches(s.cred, in.Password) {
-					http.Error(w, "请更换账号及密码：账号 3–64 位字母、数字、下划线或短横线；新密码至少 12 个字符。", 400)
-					return sessionInfo{}, false
-				}
-				for name := range s.users {
-					if strings.EqualFold(name, in.Username) {
-						http.Error(w, "该账号已被客户使用，请更换账号", 409)
-						return sessionInfo{}, false
-					}
-				}
-				next, e := makeCredential(in.Username, in.Password, false)
-				if e != nil || control.SaveJSON(s.path, next) != nil {
-					http.Error(w, "保存失败", 500)
-					return sessionInfo{}, false
-				}
-				s.cred = next
-				clear(s.tokens)
-				clear(s.attempts)
-				cookie(w, r, "", -1)
-				jsonOut(w, struct{}{})
-				return sessionInfo{}, false
-			}
-			ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-			for k, v := range s.attempts {
-				if !now.Before(v.Until) {
-					delete(s.attempts, k)
-				}
-			}
-			a := s.attempts[ip]
-			if a.N >= 8 || len(s.attempts) >= 4096 {
-				http.Error(w, "尝试过多，请稍后再试", 429)
-				return sessionInfo{}, false
-			}
-			var nextSess sessionInfo
-			var needChange bool
-			if in.Username == s.cred.Username {
-				if !matches(s.cred, in.Password) {
-					if a.N == 0 {
-						a.Until = now.Add(5 * time.Minute)
-					}
-					a.N++
-					s.attempts[ip] = a
-					http.Error(w, "账号或密码错误", 401)
-					return sessionInfo{}, false
-				}
-				needChange = s.cred.Initial
-				ttl := 8 * time.Hour
-				if needChange {
-					ttl = 10 * time.Minute
-				}
-				nextSess = sessionInfo{Username: s.cred.Username, Admin: true, Expires: now.Add(ttl)}
-			} else {
-				u, ok := s.users[in.Username]
-				if !ok || !matchesHash(u.Salt, u.Hash, in.Password) {
-					if a.N == 0 {
-						a.Until = now.Add(5 * time.Minute)
-					}
-					a.N++
-					s.attempts[ip] = a
-					http.Error(w, "账号或密码错误", 401)
-					return sessionInfo{}, false
-				}
-				if u.Disabled {
-					http.Error(w, "该账号已被停用，请联系管理员", 403)
-					return sessionInfo{}, false
-				}
-				nextSess = sessionInfo{Username: u.Username, Admin: false, Expires: now.Add(8 * time.Hour)}
-			}
-			delete(s.attempts, ip)
-			for k, v := range s.tokens {
-				if !now.Before(v.Expires) {
-					delete(s.tokens, k)
-				}
-			}
-			key, e := nonce()
-			if e != nil {
-				http.Error(w, "无法登录", 500)
-				return sessionInfo{}, false
-			}
-			delete(s.tokens, id)
-			s.tokens[digest(key)] = nextSess
-			cookie(w, r, key, int(time.Until(nextSess.Expires).Seconds()))
-			role := "user"
-			if nextSess.Admin {
-				role = "admin"
-			}
-			jsonOut(w, map[string]any{"change": needChange, "role": role, "username": nextSess.Username})
-		default:
+		} else {
 			http.NotFound(w, r)
 		}
 		return sessionInfo{}, false
@@ -391,20 +465,10 @@ func normalizeNodeList(nodes []string) []string {
 }
 
 func (s *sessions) createUser(username, password, note string, nodes []string) (userView, int, string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	username = strings.TrimSpace(username)
 	note = strings.TrimSpace(note)
 	if !control.NodeID.MatchString(username) || len(username) < 2 {
 		return userView{}, 400, "账号须为 2–64 位字母、数字、下划线或短横线"
-	}
-	if strings.EqualFold(username, "admin") || strings.EqualFold(username, s.cred.Username) {
-		return userView{}, 409, "不能与管理员账号冲突"
-	}
-	for existing := range s.users {
-		if strings.EqualFold(existing, username) {
-			return userView{}, 409, "该用户账号已存在"
-		}
 	}
 	if utf8.RuneCountInString(password) < 6 || len(password) > 512 {
 		return userView{}, 400, "密码长度须为 6–512 位"
@@ -415,6 +479,16 @@ func (s *sessions) createUser(username, password, note string, nodes []string) (
 	salt, hash, e := makeHash(password)
 	if e != nil {
 		return userView{}, 500, "密码加密失败"
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if strings.EqualFold(username, "admin") || strings.EqualFold(username, s.cred.Username) {
+		return userView{}, 409, "不能与管理员账号冲突"
+	}
+	for existing := range s.users {
+		if strings.EqualFold(existing, username) {
+			return userView{}, 409, "该用户账号已存在"
+		}
 	}
 	rec := userRecord{
 		Username:  username,
@@ -439,16 +513,27 @@ func (s *sessions) createUser(username, password, note string, nodes []string) (
 }
 
 func (s *sessions) updateUser(username, password, note string, nodes []string, disabled bool) (userView, int, string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	username = strings.TrimSpace(username)
 	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > 80 {
+		return userView{}, 400, "备注最多 80 个字符"
+	}
+	var salt, hash []byte
+	if password != "" {
+		if utf8.RuneCountInString(password) < 6 || len(password) > 512 {
+			return userView{}, 400, "新密码长度须为 6–512 位"
+		}
+		var e error
+		salt, hash, e = makeHash(password)
+		if e != nil {
+			return userView{}, 500, "密码加密失败"
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	old, ok := s.users[username]
 	if !ok {
 		return userView{}, 404, "用户不存在"
-	}
-	if utf8.RuneCountInString(note) > 80 {
-		return userView{}, 400, "备注最多 80 个字符"
 	}
 	next := old
 	next.Note = note
@@ -456,13 +541,6 @@ func (s *sessions) updateUser(username, password, note string, nodes []string, d
 	next.Disabled = disabled
 	revoke := disabled
 	if password != "" {
-		if utf8.RuneCountInString(password) < 6 || len(password) > 512 {
-			return userView{}, 400, "新密码长度须为 6–512 位"
-		}
-		salt, hash, e := makeHash(password)
-		if e != nil {
-			return userView{}, 500, "密码加密失败"
-		}
 		next.Salt = salt
 		next.Hash = hash
 		revoke = true

@@ -121,7 +121,7 @@ func serveTunnel(raw net.Conn, tokens []string, m *monitor) {
 	}
 	raw.SetDeadline(time.Time{})
 	if t == socksForward {
-		socksBridge(raw, peer, nil, count)
+		socksBridge(raw, peer, nil, count, nil)
 		return
 	}
 	s := &stream{Conn: raw, count: count}

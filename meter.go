@@ -13,7 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	mgmt "socks5-go/internal/control"
+	mgmt "stest-relay/internal/control"
 	"strconv"
 	"strings"
 	"sync"
@@ -97,8 +97,17 @@ func (m *exitMeter) report(ctx context.Context, c config, httpClient *http.Clien
 	if e != nil || u.User != nil || u.Host == "" || (u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
 		return errors.New("invalid center endpoint")
 	}
+	now := time.Now()
+	curPrefix := mgmt.Month(now) + "/"
+	prevPrefix := mgmt.PreviousMonth(now) + "/"
+	recent := make(map[string]mgmt.Bytes, len(usage))
+	for k, v := range usage {
+		if strings.HasPrefix(k, curPrefix) || strings.HasPrefix(k, prevPrefix) {
+			recent[k] = v
+		}
+	}
 	port, _ := strconv.Atoi(c.port("server.port"))
-	data, e := json.Marshal(mgmt.ExitReport{Port: port, Usage: usage})
+	data, e := json.Marshal(mgmt.ExitReport{Port: port, Usage: recent})
 	if e != nil {
 		return e
 	}

@@ -37,11 +37,11 @@ class UpdateTests(unittest.TestCase):
             p.mkdir()
         self.cli = self.node/"stest"
         self.cli.write_bytes(b"# STest Linux service updater.")
-        self.exe = self.node/"socks5-go"
+        self.exe = self.node/"stest-agent"
         self.exe.write_bytes(b"old")
         self.conf = self.node/"proxy.properties"
         self.conf.write_text("center.url=https://center.example:8443\nprivate=preserve\n")
-        self.name = "socks5-go-linux-amd64"
+        self.name = "stest-node-linux-amd64"
         self.services, self.downloads = [], []
         def get(url, dest, ca=None, limit=None):
             self.assertTrue(url.startswith("https://center.example:8443/install/files/"))
@@ -54,9 +54,13 @@ class UpdateTests(unittest.TestCase):
             if args[0] == "openssl":
                 return original(SSL, *args[1:])
             self.services.append(args)
+        def detect(role):
+            r = role or "client"
+            return (r, "stest-exit.service" if r == "server" else "stest-agent.service",
+                    self.node, "stest-exit" if r == "server" else "stest-agent", "stest-node")
         for obj, key, value in [(u,"PUBLIC_KEY",self.pub),(u,"BASE_VERSION","v1.3.0"),
                 (u,"CLI",self.cli),(u.platform,"machine",lambda:"x86_64"),(u,"download",get),
-                (u,"run",run),(u,"detect",lambda role: (role or "client","node.service",self.node,"socks5-go")),
+                (u,"run",run),(u,"detect",detect),
                 (u,"process_id",lambda *args: 10),(u,"healthy",lambda *args: None)]:
             stack.enter_context(patch.object(obj,key,value))
 
@@ -82,14 +86,38 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(self.services)
 
     def test_update_both_node_roles(self):
-        for role in ("client","server"):
+        for role, bin_name, unit_name in [("client", "stest-agent", "stest-agent.service"), ("server", "stest-exit", "stest-exit.service")]:
             self.services.clear()
-            self.exe.write_bytes(b"old")
+            target = self.node / bin_name
+            target.write_bytes(b"old")
             self.release()
             self.invoke(role=role)
-            self.assertEqual(self.exe.read_bytes(),b"new")
-            self.assertEqual(self.services,[("systemctl","restart","node.service")])
-            self.assertIn("private=preserve",self.conf.read_text())
+            self.assertEqual(target.read_bytes(), b"new")
+            self.assertEqual(self.services, [("systemctl", "restart", unit_name)])
+            self.assertIn("private=preserve", self.conf.read_text())
+
+    def test_migrates_legacy_node_binary_and_rolls_back_on_failure(self):
+        self.exe.unlink()
+        legacy = self.node / "socks5-go"
+        legacy.write_bytes(b"legacy-bin")
+        unit = self.node / "stest-agent.service"
+        unit.write_text(f"[Service]\nExecStart={legacy} client -config proxy.properties forward\n", encoding="utf8")
+        self.release()
+        with patch.object(u, "unit_file", return_value=unit):
+            # Failed health check rolls back unit file and keeps legacy binary intact
+            with patch.object(u, "healthy", side_effect=[ValueError("unhealthy"), None]):
+                with self.assertRaisesRegex(ValueError, "unhealthy"):
+                    self.invoke(role="client")
+            self.assertTrue(legacy.exists())
+            self.assertFalse(self.exe.exists())
+            self.assertIn(f"ExecStart={legacy}", unit.read_text(encoding="utf8"))
+            # Successful migration swaps unit ExecStart to stest-agent and removes legacy binary
+            self.services.clear()
+            self.invoke(role="client")
+        self.assertFalse(legacy.exists())
+        self.assertEqual(self.exe.read_bytes(), b"new")
+        self.assertIn(f"ExecStart={self.exe}", unit.read_text(encoding="utf8"))
+        self.assertEqual(self.services, [("systemctl", "daemon-reload"), ("systemctl", "restart", "stest-agent.service")])
 
     def test_untrusted_artifacts(self):
         self.release()
@@ -136,7 +164,7 @@ class UpdateTests(unittest.TestCase):
                 shutil.copyfile(self.feed/url.rsplit("/",1)[1],dest)
         (self.node/"admin.env").write_text("STEST_PUBLIC_URL=https://center.example:8443\n")
         with patch.object(u,"download",github), patch.object(u,"detect",return_value=(
-                "center","stest-center.service",self.node,"stest-center")):
+                "center","stest-center.service",self.node,"stest-center","stest-center")):
             self.invoke(check=True)
             self.assertEqual(len(urls),3)
             self.invoke()

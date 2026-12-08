@@ -1,3 +1,3 @@
-module socks5-go
+module stest-relay
 
 go 1.24

@@ -37,11 +37,15 @@ func forwardMappings(c config) ([]fixedTarget, error) {
 		}
 		out = append(out, fixedTarget{p, target})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].port < out[j].port })
+	sort.Slice(out, func(i, j int) bool {
+		a, _ := strconv.Atoi(out[i].port)
+		b, _ := strconv.Atoi(out[j].port)
+		return a < b
+	})
 	return out, nil
 }
 
-func (c *client) forward(local net.Conn, m fixedTarget) {
+func (c *client) forward(local net.Conn, m fixedTarget, guard *portGuard) {
 	addr := m.addr
 	kind, rawKind := socksForward, connect
 	if c.cfg.yes("client.meter.enabled", false) {
@@ -55,13 +59,16 @@ func (c *client) forward(local net.Conn, m fixedTarget) {
 			return
 		}
 		defer peer.Close()
-		socksBridge(local, peer, c, nil)
+		socksBridge(local, peer, c, nil, guard)
 		return
 	}
 	peer, e := c.openTunnel(rawKind, addr)
 	if e != nil {
 		log.Printf("fixed TCP port %s: %v", m.port, e)
 		return
+	}
+	if guard != nil {
+		local = newGuardedConn(local, guard)
 	}
 	relay(local, local, &stream{Conn: peer})
 }

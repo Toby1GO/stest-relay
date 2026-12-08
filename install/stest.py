@@ -20,10 +20,11 @@ REPO = "https://github.com/Toby1GO/stest-relay"
 CLI = Path("/usr/local/bin/stest")
 # Marker used to avoid replacing unrelated software with the same name.
 MARKER = b"STest Linux service updater."
+LEGACY_NODE_BINARY = "socks5-go"
 SERVICES = {
-    "center": ("stest-center.service", "stest-center", {"/opt/stest-center", "/root/stest/center-managed"}),
-    "client": ("stest-agent.service", "socks5-go", {"/opt/stest-client"}),
-    "server": ("stest-exit.service", "socks5-go", {"/opt/stest-server"}),
+    "center": ("stest-center.service", "stest-center", "stest-center", {"/opt/stest-center", "/root/stest/center-managed"}),
+    "client": ("stest-agent.service", "stest-agent", "stest-node", {"/opt/stest-client"}),
+    "server": ("stest-exit.service", "stest-exit", "stest-node", {"/opt/stest-server"}),
 }
 
 
@@ -87,7 +88,7 @@ def verify_manifest(tmp, scope, get):
 
 def detect(requested):
     found = []
-    for role, (unit, name, dirs) in SERVICES.items():
+    for role, (unit, local_name, artifact_prefix, dirs) in SERVICES.items():
         if requested and requested != role:
             continue
         state = subprocess.run(["systemctl", "show", "-p", "LoadState", "--value", unit],
@@ -100,10 +101,17 @@ def detect(requested):
         directory = run("systemctl", "show", "-p", "WorkingDirectory", "--value", unit)
         if directory not in dirs:
             fail("不支持的服务目录：" + unit)
-        found.append((role, unit, Path(directory), name))
+        found.append((role, unit, Path(directory), local_name, artifact_prefix))
     if len(found) != 1:
         fail("没有找到唯一的受管服务；同机多角色请加 --role center|client|server")
     return found[0]
+
+
+def unit_file(unit):
+    path = run("systemctl", "show", "-p", "FragmentPath", "--value", unit)
+    if not path:
+        fail("无法定位服务文件：" + unit)
+    return Path(path)
 
 
 def process_id(unit, executable):
@@ -151,12 +159,20 @@ def guard_cli():
 
 
 def update(args, tmp):
-    role, unit, directory, executable = detect(args.role)
+    detected = detect(args.role)
+    if len(detected) == 5:
+        role, unit, directory, executable, artifact_prefix = detected
+    else:
+        role, unit, directory, executable = detected
+        artifact_prefix = executable
     binary = directory / executable
+    legacy = directory / LEGACY_NODE_BINARY if role in ("client", "server") else None
+    migrating = bool(legacy and not binary.exists() and legacy.exists())
+    running_binary = legacy if migrating else binary
     arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
     if not arch:
         fail("不支持的架构")
-    name = executable + "-linux-" + arch
+    name = artifact_prefix + "-linux-" + arch
     tag = None
     if role == "center":
         info = tmp / "latest"
@@ -198,7 +214,19 @@ def update(args, tmp):
             fail(file + " SHA-256 不符；未替换")
     restarted = any(dest == binary for _, dest, _ in changes)
     if restarted:
-        process_id(unit, binary)
+        process_id(unit, running_binary)
+    unit_path = None
+    unit_backup = None
+    if restarted and migrating:
+        unit_path = unit_file(unit)
+        old_exec = f"ExecStart={legacy}"
+        new_exec = f"ExecStart={binary}"
+        text = unit_path.read_text(encoding="utf8")
+        if old_exec not in text:
+            fail("服务配置不包含预期旧程序路径：" + str(unit_path))
+        unit_backup = tmp / "old-unit.service"
+        shutil.copy2(unit_path, unit_backup)
+        (tmp / "new-unit.service").write_text(text.replace(old_exec, new_exec, 1), encoding="utf8")
     probe = None
     if restarted and role == "center":
         origin = settings(directory / "admin.env", "STEST_PUBLIC_URL")
@@ -211,6 +239,7 @@ def update(args, tmp):
             if json.loads(dest.read_bytes())["version"] != target:
                 fail("中心未加载新节点清单")
     backups = []
+    unit_updated = False
     try:
         for file, dest, _ in changes:
             backup = tmp / ("old-" + file) if dest.exists() else None
@@ -218,21 +247,30 @@ def update(args, tmp):
                 shutil.copy2(dest, backup)
             replace_file(tmp/file, dest, 0o755)
             backups.append((dest, backup))
+        if unit_path and unit_backup:
+            replace_file(tmp / "new-unit.service", unit_path, unit_backup.stat().st_mode & 0o777)
+            unit_updated = True
+            run("systemctl", "daemon-reload")
         if restarted:
             run("systemctl", "restart", unit)
             healthy(unit, binary, probe)
+        if migrating and legacy and legacy.exists():
+            legacy.unlink()
         if not stamp.exists() or stamp.read_text().strip() != target:
             (tmp/"version").write_text(target+"\n")
             replace_file(tmp/"version", stamp, 0o600)
     except (Exception, KeyboardInterrupt):
+        if unit_updated and unit_path and unit_backup:
+            replace_file(unit_backup, unit_path, unit_backup.stat().st_mode & 0o777)
+            run("systemctl", "daemon-reload")
         for dest, backup in reversed(backups):
             if backup:
                 replace_file(backup, dest, backup.stat().st_mode & 0o777)
-            else:
+            elif dest.exists():
                 dest.unlink()
         if any(dest == binary for dest, _ in backups):
             run("systemctl", "restart", unit)
-            healthy(unit, binary, None)
+            healthy(unit, running_binary, None)
             print("已恢复旧程序并重启。", file=sys.stderr)
         raise
     if changes:

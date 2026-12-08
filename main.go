@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -221,7 +222,7 @@ func run(ctx context.Context, role string, c config, mode string) (err error) {
 }
 func main() {
 	if len(os.Args) < 2 || (os.Args[1] != "client" && os.Args[1] != "server") {
-		fmt.Fprintln(os.Stderr, "usage: socks5-go client|server [-config proxy.properties] [socks5|http|https|forward]")
+		fmt.Fprintf(os.Stderr, "usage: %s client|server [-config proxy.properties] [socks5|http|https|forward]\n", filepath.Base(os.Args[0]))
 		os.Exit(2)
 	}
 	role := os.Args[1]

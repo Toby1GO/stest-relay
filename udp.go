@@ -157,7 +157,7 @@ func (c trafficConn) Write(b []byte) (int, error) {
 
 // On A, pc is the real client and node is the extension tunnel. On B, pc
 // is that tunnel and node is the real landing server.
-func socksBridge(pc, node net.Conn, front *client, count func(bool, int)) {
+func socksBridge(pc, node net.Conn, front *client, count func(bool, int), guard *portGuard) {
 	deadline := time.Now().Add(setupTimeout)
 	pc.SetDeadline(deadline)
 	node.SetDeadline(deadline)
@@ -177,6 +177,8 @@ func socksBridge(pc, node net.Conn, front *client, count func(bool, int)) {
 		node.SetDeadline(time.Time{})
 		if count != nil {
 			pc = trafficConn{pc, count}
+		} else if guard != nil {
+			pc = newGuardedConn(pc, guard)
 		}
 		relay(pc, pc, node)
 		return
@@ -258,7 +260,7 @@ func socksBridge(pc, node net.Conn, front *client, count func(bool, int)) {
 	}
 	pc.SetDeadline(time.Time{})
 	node.SetDeadline(time.Time{})
-	pumpAssociation(ctrl, tun, sock, dest, expected, sourcePort, count)
+	pumpAssociation(ctrl, tun, sock, dest, expected, sourcePort, count, guard)
 }
 
 func validPacket(p []byte) bool {
@@ -278,10 +280,11 @@ func validPacket(p []byte) bool {
 
 // Each TCP association owns its own UDP socket on both A and B. The first
 // valid datagram pins the client's source port if it wasn't specified.
-func pumpAssociation(ctrl, tun net.Conn, sock *net.UDPConn, dest *net.UDPAddr, expected net.IP, sourcePort int, count func(bool, int)) {
+func pumpAssociation(ctrl, tun net.Conn, sock *net.UDPConn, dest *net.UDPAddr, expected net.IP, sourcePort int, count func(bool, int), guard *portGuard) {
 	var mu sync.Mutex
 	var workers sync.WaitGroup
 	done := make(chan struct{}, 3)
+	assocStop := make(chan struct{})
 	start := func(f func()) { workers.Add(1); go func() { defer workers.Done(); f(); done <- struct{}{} }() }
 	start(func() { var b [1]byte; ctrl.Read(b[:]) })
 	start(func() {
@@ -303,7 +306,15 @@ func pumpAssociation(ctrl, tun net.Conn, sock *net.UDPConn, dest *net.UDPAddr, e
 			if !ok {
 				continue
 			}
+			if guard != nil {
+				if guard.exceeded() || guard.waitUp(n, assocStop) != nil {
+					return
+				}
+			}
 			if send(tun, data, buf[:n]) != nil {
+				return
+			}
+			if guard != nil && guard.record(n) {
 				return
 			}
 			if count != nil {
@@ -328,7 +339,15 @@ func pumpAssociation(ctrl, tun net.Conn, sock *net.UDPConn, dest *net.UDPAddr, e
 			target := dest
 			mu.Unlock()
 			if target != nil {
+				if guard != nil {
+					if guard.exceeded() || guard.waitDown(n, assocStop) != nil {
+						return
+					}
+				}
 				if _, e = sock.WriteToUDP(buf[:n], target); e != nil {
+					return
+				}
+				if guard != nil && guard.record(n) {
 					return
 				}
 				if count != nil {
@@ -338,6 +357,7 @@ func pumpAssociation(ctrl, tun net.Conn, sock *net.UDPConn, dest *net.UDPAddr, e
 		}
 	})
 	<-done
+	close(assocStop)
 	ctrl.Close()
 	tun.Close()
 	sock.Close()

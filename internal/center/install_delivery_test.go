@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"path/filepath"
-	"socks5-go/install"
+	"stest-relay/install"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +32,7 @@ func TestCenterDeliversVerifiedNodePackages(t *testing.T) {
 	}
 	sums := string(get("SHA256SUMS", 200))
 	for _, arch := range []string{"amd64", "arm64"} {
-		name := "socks5-go-linux-" + arch
+		name := "stest-node-linux-" + arch
 		b := get(name, 200)
 		if !strings.HasPrefix(string(b[:4]), "\x7fELF") || !strings.Contains(sums, fmt.Sprintf("%x  %s\n", sha256.Sum256(b), name)) {
 			t.Fatal("invalid release asset: " + name)

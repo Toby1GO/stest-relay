@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	mgmt "socks5-go/internal/control"
+	mgmt "stest-relay/internal/control"
 	"strings"
 	"time"
 )
@@ -42,6 +42,13 @@ func newAgent(cfg config, f *liveForwards, initial plan) (*nodeAgent, error) {
 	a := &nodeAgent{id: id, token: key, endpoint: endpoint, path: cfg.v("center.cache", "center-"+id+"-applied.json"), f: f, current: revision{Plan: initial},
 		http: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		h:    heartbeat{B: net.JoinHostPort(cfg.v("server.host", "127.0.0.1"), cfg.port("server.port"))}}
+	if f != nil && f.usage == nil {
+		u, err := newUsageStore(usageCachePath(a.path))
+		if err != nil {
+			return nil, err
+		}
+		f.usage = u
+	}
 	b, e := os.ReadFile(a.path)
 	if e == nil {
 		var cache agentCache
@@ -62,6 +69,9 @@ func newAgent(cfg config, f *liveForwards, initial plan) (*nodeAgent, error) {
 func (a *nodeAgent) poll(ctx context.Context) error {
 	// At most three exchanges: heartbeat, first-time import, immediate receipt.
 	for i := 0; i < 3; i++ {
+		if a.f != nil {
+			a.h.Exhausted = a.f.exhaustedPorts()
+		}
 		b, e := json.Marshal(a.h)
 		if e != nil {
 			return e
@@ -72,13 +82,13 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		}
 		req.Header.Set("Authorization", "Bearer "+a.token)
 		req.Header.Set("X-Node-ID", a.id)
-		req.Header.Set("X-Port-Policy", "1")
+		req.Header.Set("X-Port-Policy", "2")
 		req.Header.Set("Content-Type", "application/json")
 		res, e := a.http.Do(req)
 		if e != nil {
 			return e
 		}
-		body, e := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+		body, e := io.ReadAll(io.LimitReader(res.Body, 4<<20))
 		res.Body.Close()
 		if e != nil {
 			return e
@@ -100,9 +110,14 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		var reply struct {
 			Bootstrap bool
 			Desired   *revision
+			Month     string        `json:"month"`
+			Usage     map[int]int64 `json:"usage"`
 		}
 		if e = json.Unmarshal(body, &reply); e != nil {
 			return e
+		}
+		if a.f != nil && (reply.Month != "" || len(reply.Usage) > 0) {
+			a.f.syncUsage(reply.Month, reply.Usage)
 		}
 		a.h.Initial = nil
 		if reply.Bootstrap {
@@ -111,6 +126,9 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		}
 		v := reply.Desired
 		if v == nil {
+			if a.f != nil && a.f.usage != nil {
+				_ = a.f.usage.save()
+			}
 			return nil
 		}
 		if i > 0 && a.h.Tried == v.Version && a.h.Error != "" {

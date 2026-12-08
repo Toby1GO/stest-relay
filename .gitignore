@@ -18,6 +18,8 @@ center-*-applied.json
 meter-monthly.json
 dist/
 install/payload/socks5-go-linux-*
+install/payload/stest-node-linux-*
+center-*-usage.json
 install/payload/SHA256SUMS
 install/payload/stest
 install/payload/manifest.json

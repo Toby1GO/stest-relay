@@ -5,7 +5,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"socks5-go/internal/center"
+	"stest-relay/internal/center"
 	"syscall"
 )
 

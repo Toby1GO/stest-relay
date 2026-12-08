@@ -55,13 +55,16 @@ def build(target, arch, pkg):
                    env=dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0"))
 
 
+for stale in payload.glob("socks5-go-linux-*"):
+    stale.unlink()
+
 checks = []
 for arch in ("amd64", "arm64"):
-    name = "socks5-go-linux-" + arch
+    name = "stest-node-linux-" + arch
     build(payload / name, arch, ".")
     checks.append(hashlib.sha256((payload / name).read_bytes()).hexdigest() + "  " + name)
 (payload / "SHA256SUMS").write_bytes(("\n".join(checks) + "\n").encode())
-manifest(payload, "node", ["stest", "socks5-go-linux-amd64", "socks5-go-linux-arm64"])
+manifest(payload, "node", ["stest", "stest-node-linux-amd64", "stest-node-linux-arm64"])
 for arch in ("amd64", "arm64"):
     build(output / ("stest-center-linux-" + arch), arch, "./cmd/stest-center")
     name = "stest-center-linux-" + arch

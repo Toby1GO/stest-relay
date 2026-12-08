@@ -9,9 +9,10 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"socks5-go/internal/control"
+	"slices"
 	"sort"
 	"strconv"
+	"stest-relay/internal/control"
 	"strings"
 	"time"
 )
@@ -84,7 +85,7 @@ func (c *center) exitReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var report control.ExitReport
-	if e := readBody(w, r, &report); e != nil || report.Port < 1 || report.Port > 65535 {
+	if e := readBodyLimit(w, r, &report, 4<<20); e != nil || report.Port < 1 || report.Port > 65535 {
 		http.Error(w, "invalid report", 400)
 		return
 	}
@@ -135,27 +136,39 @@ func validBucket(k string) bool {
 type billLine struct {
 	Key string `json:"key"`
 	control.Bytes
-	Rate *int64 `json:"rate"`
-	Fee  string `json:"fee"`
+	Rate          *int64 `json:"rate"`
+	Fee           string `json:"fee"`
+	Region        string `json:"region,omitempty"`
+	Customer      string `json:"customer,omitempty"`
+	Remark        string `json:"remark,omitempty"`
+	Target        string `json:"target,omitempty"`
+	QuotaBytes    int64  `json:"quotaBytes,omitempty"`
+	RateBps       int64  `json:"rateBps,omitempty"`
+	QuotaExceeded bool   `json:"quotaExceeded,omitempty"`
 }
 
 func (c *center) billing(w http.ResponseWriter, r *http.Request, allowed map[string]bool) {
+	now := time.Now()
+	currentMonth := control.Month(now)
 	month := r.URL.Query().Get("month")
 	if month == "" {
-		month = control.Month(time.Now())
+		month = currentMonth
 	}
 	if _, e := time.Parse("2006-01", month); e != nil {
 		http.Error(w, "invalid month", 400)
 		return
 	}
 	lines := map[string]control.Bytes{}
-	if month == control.Month(time.Now()) {
-		for _, n := range c.nodes {
-			if allowed != nil && !allowed[n.ID] {
-				continue
-			}
-			if n.Desired != nil {
-				for _, m := range n.Desired.Plan.Rules {
+	ruleMeta := map[string]control.Mapping{}
+	for _, n := range c.nodes {
+		if allowed != nil && !allowed[n.ID] {
+			continue
+		}
+		if n.Desired != nil {
+			for _, m := range n.Desired.Plan.Rules {
+				rk := fmt.Sprintf("%s/%d", n.ID, m.Port)
+				ruleMeta[rk] = m
+				if month == currentMonth {
 					lines[fmt.Sprintf("%s/%s/%d", month, n.ID, m.Port)] = control.Bytes{}
 				}
 			}
@@ -179,6 +192,24 @@ func (c *center) billing(w http.ResponseWriter, r *http.Request, allowed map[str
 	rows := []billLine{}
 	for k, b := range lines {
 		line := billLine{Key: k, Bytes: b}
+		parts := strings.Split(k, "/")
+		if len(parts) == 3 {
+			nodeID := parts[1]
+			if n, ok := c.nodes[nodeID]; ok {
+				line.Region = n.Region
+			}
+			if m, ok := ruleMeta[nodeID+"/"+parts[2]]; ok {
+				line.Customer = m.Customer
+				line.Remark = m.Remark
+				line.Target = m.Target
+				if month == currentMonth {
+					line.QuotaBytes = m.QuotaBytes
+					line.RateBps = m.RateBps
+					portNum, _ := strconv.Atoi(parts[2])
+					line.QuotaExceeded = m.QuotaExceeded(b.Up+b.Down) || (m.QuotaBytes > 0 && slices.Contains(c.live[nodeID].Exhausted, portNum))
+				}
+			}
+		}
 		if rate, ok := c.book.Rates[k]; ok {
 			line.Rate = &rate
 			sum := new(big.Int).Add(big.NewInt(b.Up), big.NewInt(b.Down))
@@ -188,7 +219,7 @@ func (c *center) billing(w http.ResponseWriter, r *http.Request, allowed map[str
 		rows = append(rows, line)
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Key < rows[j].Key })
-	jsonOut(w, map[string]any{"month": month, "current": control.Month(time.Now()), "rows": rows})
+	jsonOut(w, map[string]any{"month": month, "current": currentMonth, "rows": rows})
 }
 func (c *center) setRate(w http.ResponseWriter, r *http.Request) {
 	var in struct {

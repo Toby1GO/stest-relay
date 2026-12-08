@@ -30,6 +30,12 @@ func (p Plan) Validate() error {
 		if utf8.RuneCountInString(r.Customer) > 100 || utf8.RuneCountInString(r.Remark) > 500 {
 			return fmt.Errorf("端口 %d 的客户名称最多 100 字，备注最多 500 字", r.Port)
 		}
+		if r.QuotaBytes < 0 || r.QuotaBytes > MaxQuotaBytes {
+			return fmt.Errorf("端口 %d 的流量限额无效", r.Port)
+		}
+		if r.RateBps < 0 || r.RateBps > MaxRateBps {
+			return fmt.Errorf("端口 %d 的限速设置无效", r.Port)
+		}
 		dest := strings.TrimSpace(r.Target)
 		host, port, e := net.SplitHostPort(dest)
 		n, pe := strconv.Atoi(port)

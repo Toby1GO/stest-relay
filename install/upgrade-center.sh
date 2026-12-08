@@ -46,7 +46,7 @@ done
 bash -n "$backup/node.sh"
 get install/files/SHA256SUMS >"$backup/node-sums"
 for a in amd64 arm64; do
-  bin=socks5-go-linux-$a
+  bin=stest-node-linux-$a
   expected=$(awk -v n="$bin" '$2==n {print $1; count++} END{if(count!=1)exit 1}' "$backup/node-sums")
   actual=$(get "install/files/$bin" | sha256sum)
   [[ ${actual%% *} == "$expected" ]]
