@@ -80,8 +80,9 @@
 <section class="node-bar"><label>入口节点 A<select :value="id" :disabled="busy||!entries.length" @change="select(entries.find(n=>n.id===$event.target.value));$event.target.value=id"><option v-for="n in entries" :key="n.id" :value="n.id">{{n.region||n.id}} · {{n.id}}</option></select></label><template v-if="node"><span class="state">{{node.online?'在线':'离线'}} · {{status}}</span><small>出口 B　{{node.status.b||'尚未上报'}}</small><small>最近联系　{{date(node.status.seen)}}</small></template></section>
 <section v-if="!node">{{isAdmin?'暂无入口节点，请先接入 A。':'暂无已分配的入口节点，请联系管理员。'}}</section><template v-else>
 <p class="error" v-if="node.status.error">{{node.status.error}}</p>
-<p v-if="!form" class="empty">等待该入口节点首次同步映射。</p><section v-if="form"><div class="heading"><div><h2>端口映射</h2><small>共 {{form.rules.length}} 条规则 · 最多支持 2048 条</small></div><div class="actions"><button type="button" :disabled="busy" @click="openRuleModal">＋ 添加映射</button><button type="button" class="primary" :disabled="busy||!dirty" @click="publish">发布配置</button></div></div><form @submit.prevent="publish" novalidate><fieldset :disabled="busy" style="border:0;padding:0">
-<p class="hint">修改仅写入当前节点草稿，发布后生效。流量上限按自然月（北京时间）累计上下行，超额自动停用并断开连接；限速按单条映射共享。</p>
+<p v-if="!form" class="empty">等待该入口节点首次同步映射。</p><section v-if="form"><div class="heading"><div><h2>端口映射</h2><small>共 {{form.rules.length}} 条规则 · 最多支持 2048 条</small></div><div class="actions"><button type="button" :disabled="busy" @click="openRuleModal()">＋ 添加映射</button><button type="button" class="primary" :disabled="busy||!dirty" @click="publish">发布配置</button></div></div><form @submit.prevent="publish" novalidate><fieldset :disabled="busy" style="border:0;padding:0">
+<p class="hint">修改仅写入当前节点草稿，发布后生效（只变更修改的映射，不中断其他正常端口的连接）。流量上限按自然月（北京时间）累计上下行，超额自动停用并断开连接；限速按单条映射共享。</p>
+<p class="hint" v-if="node && !node.status.trafficPolicy">提示：当前入口节点尚未升级到 v1.4.0+，升级节点程序后即可启用「本月限额」与「限速」配置。</p>
 <search class="rule-toolbar" aria-label="搜索规则"><input type="search" aria-label="搜索规则" placeholder="搜索端口、目标地址、客户名称或备注" v-model="ruleSearch" @input="rulePage=1" autocorrect="off" autocapitalize="none" spellcheck="false"><select aria-label="每页显示条数" v-model.number="rulePageSize" @change="rulePage=1"><option :value="10">每页 10 条</option><option :value="20">每页 20 条</option><option :value="50">每页 50 条</option><option :value="100">每页 100 条</option></select></search>
 <div class="bulkbar"><label><input type="checkbox" :checked="filteredRules.length>0 && filteredSelectedCount===filteredRules.length" :indeterminate="filteredSelectedCount>0 && filteredSelectedCount<filteredRules.length" @change="toggleSelectFiltered($event.target.checked)">{{ruleSearch.trim()?'全选筛选结果':'全选全部'}}</label><small>已选 {{selected.size}} / {{form.rules.length}}<template v-if="ruleSearch.trim()">（匹配 {{filteredRules.length}} 条）</template></small>
 <button type="button" @click="openImport">导入</button><button type="button" :disabled="!form.rules.length" @click="exportRules">{{selected.size?'导出所选':'导出全部'}}</button>
@@ -90,7 +91,7 @@
 <nav class="pager" aria-label="规则分页（顶部）" v-if="filteredRules.length>rulePageSize"><small>显示第 {{ruleRangeStart}}–{{ruleRangeEnd}} 条，共 {{filteredRules.length}} 条（第 {{safeRulePage}} / {{totalRulePages}} 页）</small><div class="pager-controls"><button type="button" :disabled="safeRulePage<=1" @click="rulePage=1">首页</button><button type="button" :disabled="safeRulePage<=1" @click="rulePage=safeRulePage-1">上一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=safeRulePage+1">下一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=totalRulePages">末页</button></div></nav>
 <p v-if="!filteredRules.length" class="empty">{{form.rules.length?'没有匹配的规则，请清空搜索关键词。':'暂无端口映射，点击「＋ 添加映射」或「导入」添加。'}}</p>
 <div class="rule-card" v-for="r in pagedRules" :key="id+':'+ruleKey(r)">
-<div class="rule-head"><label class="pick-rule"><input type="checkbox" :aria-label="'选择端口 '+(r.port||'待设置')" :checked="selected.has(r)" @change="$event.target.checked?selected.add(r):selected.delete(r)"></label><b>#{{ruleIndex(r)+1}} · 端口 {{r.port||'待设置'}}</b><span class="badge" :class="ruleBadgeClass(r)">{{ruleState(r)}}</span><button type="button" @click="removeRule(r)">移除</button></div>
+<div class="rule-head"><label class="pick-rule"><input type="checkbox" :aria-label="'选择端口 '+(r.port||'待设置')" :checked="selected.has(r)" @change="$event.target.checked?selected.add(r):selected.delete(r)"></label><b>#{{ruleIndex(r)+1}} · 端口 {{r.port||'待设置'}}</b><span class="badge" :class="ruleBadgeClass(r)">{{ruleState(r)}}</span><div class="rule-head-actions"><button type="button" @click="openRuleModal(r)">编辑</button><button type="button" @click="removeRule(r)">移除</button></div></div>
 <div class="rule-meta" v-if="r.quotaBytes>0 || r.rateBps>0 || portUsedBytes(node,r.port)>0">
 <span class="quota-bar" v-if="r.quotaBytes>0"><span class="quota-track"><span class="quota-fill" :class="quotaTone(portUsedBytes(node,r.port),r.quotaBytes,isQuotaExceeded(node,r))" :style="{width:quotaPercent(portUsedBytes(node,r.port),r.quotaBytes)+'%'}"></span></span>本月 {{volume(portUsedBytes(node,r.port))}} / {{formatQuota(r.quotaBytes)}}</span>
 <span class="tag" v-else-if="portUsedBytes(node,r.port)>0">本月已用 {{volume(portUsedBytes(node,r.port))}}</span>
@@ -107,17 +108,17 @@
 </div>
 <div class="toggles"><label><input type="checkbox" v-model="r.udp"> UDP 转发</label><label><input type="checkbox" v-model="r.disabled" :disabled="!node.status.portPolicy"> 禁用此映射</label><small>{{r.expiresAt?'到期 '+date(r.expiresAt):'长期有效'}}</small></div></div>
 <nav class="pager" aria-label="规则分页（底部）" v-if="filteredRules.length>rulePageSize"><small>第 {{safeRulePage}} / {{totalRulePages}} 页 · 共 {{filteredRules.length}} 条</small><div class="pager-controls"><button type="button" :disabled="safeRulePage<=1" @click="rulePage=1">首页</button><button type="button" :disabled="safeRulePage<=1" @click="rulePage=safeRulePage-1">上一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=safeRulePage+1">下一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=totalRulePages">末页</button></div></nav>
-<button type="button" @click="openRuleModal">＋ 添加映射</button>
+<button type="button" @click="openRuleModal()">＋ 添加映射</button>
 <h3>节点 UDP 设置</h3><div class="pair"><label>公网通告 IP<input v-model.trim="form.ip" :disabled="!isAdmin"></label><label>UDP 端口范围<input v-model.trim="form.ports" required :disabled="!isAdmin"></label></div>
 <p class="hint" v-if="!isAdmin">节点级 UDP 设置由管理员统一维护；各端口映射的 UDP 转发、流量限额与限速可在上方自由配置。</p>
 <p v-if="error" role="alert" class="error banner rule-feedback">{{error}}</p>
 <p v-if="publishNotice" role="status" class="notice rule-feedback">{{publishNotice}}</p>
 <div class="actions"><button type="submit" class="primary" :disabled="!dirty">发布配置</button><button type="button" @click="discard">重新载入</button><small>{{dirty?'有未发布的修改（共 '+form.rules.length+' 条规则）':''}} {{base!==node.desired?.version?'中心版本已更新，请重新载入':''}}</small></div></fieldset></form></section>
 </template></article></main></div></div>
-<dialog ref="ruleDialog" class="rule-dialog" aria-labelledby="rule-dialog-title">
-<h2 id="rule-dialog-title">添加端口映射</h2>
-<p class="hint">添加到当前节点 <b>{{node?.region||id}}</b> 的草稿末尾，完成后点击「发布配置」生效。</p>
-<form @submit.prevent="submitNewRule(false)" novalidate>
+<dialog ref="ruleDialog" class="rule-dialog" aria-labelledby="rule-dialog-title" @close="editingRule=null">
+<h2 id="rule-dialog-title">{{editingRule?'编辑端口映射（#'+(ruleIndex(editingRule)+1)+' · 端口 '+(editingRule.port||'待设置')+'）':'添加端口映射'}}</h2>
+<p class="hint">{{editingRule?'修改当前节点 '+(node?.region||id)+' 的该条映射草稿，保存后点击「发布配置」生效，不会影响其他正常映射。':'添加到当前节点 '+(node?.region||id)+' 的草稿末尾，完成后点击「发布配置」生效。'}}</p>
+<form @submit.prevent="submitRuleModal(false)" novalidate>
 <div class="dialog-grid">
 <label>入口端口 *<input ref="rulePortInput" type="number" min="1" max="65535" inputmode="numeric" required autofocus v-model.trim="ruleDraft.port" :placeholder="'建议 '+suggestedPort"></label>
 <label>目标地址和端口 *<input required v-model.trim="ruleDraft.target" placeholder="tw-node.example:1080" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
@@ -129,15 +130,15 @@
 </div>
 <div class="dialog-toggles">
 <label class="check-inline"><input type="checkbox" v-model="ruleDraft.udp"> UDP 转发</label>
-<label class="check-inline"><input type="checkbox" v-model="ruleDraft.disabled" :disabled="!node?.status?.portPolicy"> 初始禁用</label>
+<label class="check-inline"><input type="checkbox" v-model="ruleDraft.disabled" :disabled="!node?.status?.portPolicy"> {{editingRule?'禁用此映射':'初始禁用'}}</label>
 </div>
 <p class="hint" v-if="node && !node.status.trafficPolicy">该入口节点尚未更新到支持流量限额与限速的版本，升级节点程序后即可启用限额与限速。</p>
 <p v-if="ruleModalError" role="alert" class="error rule-feedback">{{ruleModalError}}</p>
 <p v-if="ruleModalNotice" role="status" class="notice rule-feedback">{{ruleModalNotice}}</p>
 <div class="dialog-actions">
 <button type="button" @click="$refs.ruleDialog.close()">取消</button>
-<button type="button" @click="submitNewRule(true)">添加并继续</button>
-<button type="submit" class="primary">添加到草稿</button>
+<button v-if="!editingRule" type="button" @click="submitRuleModal(true)">添加并继续</button>
+<button type="submit" class="primary">{{editingRule?'保存修改':'添加到草稿'}}</button>
 </div>
 </form>
 </dialog>
@@ -247,6 +248,7 @@ Vue.createApp({
     month:'',currentMonth:'',newRole:'A',pair:{},pairCmd:null,pairError:'',copied:'',
     nodes:[],inventorySearch:'',
     ruleSearch:'',rulePage:1,rulePageSize:20,publishNotice:'',selected:new Set(),batchMsg:'',
+    editingRule:null,
     ruleDraft:{port:'',target:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false},
     ruleModalError:'',ruleModalNotice:'',
     convertText:'',importText:'',importError:'',reading:false,fileRead:0,
@@ -463,22 +465,39 @@ Vue.createApp({
       }catch(e){this.error=e.message}finally{this.busy=false}
     },
     sortBills(key){this.billDesc=this.billSort===key?!this.billDesc:true;this.billSort=key;this.billPage=1},
-    openRuleModal(){
+    openRuleModal(existing){
       if(!this.form||this.busy)return;
-      if(this.form.rules.length>=2048){this.error='最多支持 2048 条映射';return}
-      this.ruleDraft={port:'',target:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false};
+      const targetRule=existing&&typeof existing==='object'&&'port' in existing?existing:null;
+      if(!targetRule && this.form.rules.length>=2048){this.error='最多支持 2048 条映射';return}
+      this.editingRule=targetRule;
+      if(targetRule){
+        this.ruleDraft={
+          port:targetRule.port==null?'':String(targetRule.port),
+          target:targetRule.target||'',
+          quotaGiB:targetRule.quotaBytes>0?String(Number((targetRule.quotaBytes/GIB).toFixed(4))):'',
+          rateMbps:targetRule.rateBps>0?String(Number((targetRule.rateBps/MBPS_BYTES).toFixed(4))):'',
+          expiresLocal:this.localDate(targetRule.expiresAt),
+          customer:targetRule.customer||'',
+          remark:targetRule.remark||'',
+          udp:!!targetRule.udp,
+          disabled:!!targetRule.disabled
+        };
+      }else{
+        this.ruleDraft={port:'',target:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false};
+      }
       this.ruleModalError='';this.ruleModalNotice='';
       this.$refs.ruleDialog.showModal();
       this.$nextTick(()=>this.$refs.rulePortInput?.focus());
     },
-    submitNewRule(keepOpen){
+    submitRuleModal(keepOpen){
       if(!this.form||this.busy)return;
       this.ruleModalError='';this.ruleModalNotice='';
-      if(this.form.rules.length>=2048){this.ruleModalError='已达 2048 条规则上限';return}
+      const editing=this.editingRule;
+      if(!editing && this.form.rules.length>=2048){this.ruleModalError='已达 2048 条规则上限';return}
       const portText=String(this.ruleDraft.port??'').trim();
       const port=Number(portText);
       if(!/^\d+$/.test(portText)||!Number.isInteger(port)||port<1||port>65535){this.ruleModalError='入口端口须为 1–65535 的整数';return}
-      if(this.form.rules.some(r=>Number(r.port)===port)){this.ruleModalError='入口端口 '+port+' 已存在于当前草稿中';return}
+      if(this.form.rules.some(r=>r!==editing && Number(r.port)===port)){this.ruleModalError='入口端口 '+port+' 已存在于当前草稿中';return}
       const target=(this.ruleDraft.target||'').trim();
       if(!validEndpoint(target)){this.ruleModalError='目标地址格式无效，应为 host:port';return}
       if([...(this.ruleDraft.customer||'')].length>100){this.ruleModalError='客户名称最多 100 字';return}
@@ -498,16 +517,34 @@ Vue.createApp({
         if(rv>0)rateBps=Math.round(rv*MBPS_BYTES);
       }
       if((quotaBytes>0||rateBps>0)&&!this.node?.status?.trafficPolicy){this.ruleModalError='该入口节点尚未支持流量限额与限速，请先更新节点';return}
-      const item={port,target,udp:!!this.ruleDraft.udp,disabled:!!this.ruleDraft.disabled};
-      if(this.ruleDraft.customer)item.customer=this.ruleDraft.customer;
-      if(this.ruleDraft.remark)item.remark=this.ruleDraft.remark;
+      let expiresAt=null;
       if(this.ruleDraft.expiresLocal){
         const d=new Date(this.ruleDraft.expiresLocal);
         if(Number.isNaN(+d)){this.ruleModalError='到期时间无效';return}
         if(!this.node?.status?.portPolicy){this.ruleModalError='该入口节点不支持到期策略';return}
-        item.expiresAt=d.toISOString();
+        expiresAt=d.toISOString();
       }
-      if(item.disabled && !this.node?.status?.portPolicy){this.ruleModalError='该入口节点不支持禁用策略';return}
+      if(this.ruleDraft.disabled && !this.node?.status?.portPolicy){this.ruleModalError='该入口节点不支持禁用策略';return}
+      if(editing){
+        editing.port=port;
+        editing.target=target;
+        editing.udp=!!this.ruleDraft.udp;
+        if(this.ruleDraft.disabled)editing.disabled=true; else delete editing.disabled;
+        if(this.ruleDraft.customer)editing.customer=this.ruleDraft.customer; else delete editing.customer;
+        if(this.ruleDraft.remark)editing.remark=this.ruleDraft.remark; else delete editing.remark;
+        if(expiresAt)editing.expiresAt=expiresAt; else delete editing.expiresAt;
+        if(quotaBytes>0)editing.quotaBytes=quotaBytes; else delete editing.quotaBytes;
+        if(rateBps>0)editing.rateBps=rateBps; else delete editing.rateBps;
+        hydrateRule(editing);
+        this.publishNotice='';
+        this.batchMsg='已更新端口 '+port+' 的草稿配置（#'+(this.ruleIndex(editing)+1)+'），请点击「发布配置」生效。';
+        this.$refs.ruleDialog.close();
+        return;
+      }
+      const item={port,target,udp:!!this.ruleDraft.udp,disabled:!!this.ruleDraft.disabled};
+      if(this.ruleDraft.customer)item.customer=this.ruleDraft.customer;
+      if(this.ruleDraft.remark)item.remark=this.ruleDraft.remark;
+      if(expiresAt)item.expiresAt=expiresAt;
       if(quotaBytes>0)item.quotaBytes=quotaBytes;
       if(rateBps>0)item.rateBps=rateBps;
       hydrateRule(item);

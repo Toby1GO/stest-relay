@@ -93,7 +93,8 @@ article {min-width:0}article>section+section {margin-top:14px}
 aside>input {margin:12px 0}.node {display:flex;align-items:center;gap:8px;text-align:left;width:100%;border-color:transparent;padding:10px}
 .node.selected {background:#ecf5f7;border-color:#c9dee2}.node span:last-child {overflow-wrap:anywhere;min-width:0}
 .rule-card {padding:15px;background:#f8fafa;border:1px solid var(--line);border-radius:10px;margin:12px 0}
-.rule-head button,.retire button {margin-left:auto}.fields,.pair {display:grid;gap:12px;margin:13px 0;grid-template-columns:1fr 2fr 2fr}
+.rule-head-actions {display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+.retire button {margin-left:auto}.fields,.pair {display:grid;gap:12px;margin:13px 0;grid-template-columns:1fr 2fr 2fr}
 .pair {grid-template-columns:1fr 1fr}.toggles,.actions {flex-wrap:wrap}.toggles input {width:auto;accent-color:var(--accent);margin:0 3px 0 0}
 .state {margin:5px 0}.empty {padding:15px}.danger,.error {color:#963a33}.banner {margin-bottom:14px;padding:10px;background:#fff1ec;border-radius:7px}
 dialog {border:1px solid var(--line);border-radius:15px;width:min(440px,94vw);padding:24px;color:inherit;box-shadow:0 24px 100px #06212b36}
