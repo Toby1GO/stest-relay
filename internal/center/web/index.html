@@ -4,18 +4,53 @@
 <script src="/vue.js"></script>
 <body><div id="app" v-cloak>
 <div class="shell">
-<nav class="rail" aria-label="主导航"><div class="brand"><i class="mark" aria-hidden="true"></i>STest<span class="ver-pill" v-if="me.version">{{me.version}}</span></div><div class="rail-label">工作空间</div>
+<nav class="rail" aria-label="主导航"><div class="brand"><i class="mark" aria-hidden="true"></i>STest<span class="ver-pill" v-if="isAdmin && me.version">{{me.version}}</span></div><div class="rail-label">工作空间</div>
 <button type="button" v-for="(tab,i) in tabs" :key="tab" :class="{current:page===tab}" :aria-current="page===tab?'page':null" @click="page=tab"><i class="nav-icon" :class="'nav-'+i"></i>{{tab}}</button>
-<div class="rail-foot"><span class="avatar">{{avatarChar}}</span><div>{{me.note||me.username||'管理中心'}}<small>{{isAdmin?'总控管理员':'客户工作区'}}{{me.version?' · '+me.version:''}}</small></div></div></nav>
-<div class="workspace"><div class="topline"><span>工作空间 <em>/</em> <b>{{page}}</b></span><div class="topline-right"><span class="ver-pill" v-if="me.version">中心 {{me.version}}</span><time v-if="currentMonth">更新于 {{new Date(now).toLocaleTimeString('zh-CN',{hour12:false})}}</time></div></div>
+<div class="rail-foot"><span class="avatar">{{avatarChar}}</span><div>{{me.note||me.username||'管理中心'}}<small>{{isAdmin?'总控管理员':'客户工作区'}}{{isAdmin && me.version?' · '+me.version:''}}</small></div></div></nav>
+<div class="workspace"><div class="topline"><span>工作空间 <em>/</em> <b>{{page}}</b></span><div class="topline-right"><span class="ver-pill" v-if="isAdmin && me.version">中心 {{me.version}}</span><time v-if="currentMonth">更新于 {{new Date(now).toLocaleTimeString('zh-CN',{hour12:false})}}</time></div></div>
 <header><h1>{{page}}</h1><div class="actions"><button type="button" @click="logout">退出登录</button><button type="button" v-if="isAdmin" @click="openRegister">手动接入</button><button type="button" v-if="isAdmin && installedExits.length" @click="openAttach()">＋ 接入新入口</button><button type="button" v-if="isAdmin" class="primary" @click="openPair">＋ 安装一对节点</button></div></header>
 <div v-if="displayError" role="alert" class="error banner">{{displayError}}</div>
 <div v-if="userNotice && page==='用户管理'" role="status" class="notice">{{userNotice}}</div>
-<div class="summary" v-if="page==='网络总览'"><div v-for="(k,i) in metrics" :key="k[0]"><span class="stat-icon" :class="'ic-'+i" aria-hidden="true">{{['▦','◉','⇄','◷'][i]}}</span><small>{{k[0]}}</small><strong>{{currentMonth?k[1]:'—'}}</strong></div></div>
-<div class="dashboard overview" v-if="page==='网络总览'">
-<section class="topology"><div class="heading"><div><h2>网络拓扑</h2><small>中心至节点 · TCP 建连探测</small></div><span class="tag">15 秒间隔</span></div>
-<div class="canvas"><div class="topology-layout" v-if="nodes.length"><div class="hub"><span class="chip center-chip">C</span><b>管理中心</b></div>
-<div class="branches"><div v-for="n in nodes" :key="n.id" class="branch" :class="{idle:!n.online}"><div class="path"></div><button type="button" class="endpoint" @click="openNode(n)"><span class="chip" :class="{exit:n.role==='B'}">{{n.role||'A'}}</span><span class="endpoint-name"><b>{{n.region||n.id}}</b><small>{{n.role==='B'?(n.peers?.length?'出口节点 · '+n.peers.length+' 个入口':'出口节点'):(n.peer?'入口节点 → '+n.peer:'入口节点')}}</small></span><span class="ms">{{latency(n)}}</span></button></div></div></div><p v-else class="empty">{{currentMonth?(isAdmin?'接入节点后即可查看探测结果。':'暂无已分配节点，请联系管理员。'):'正在读取节点…'}}</p></div></section>
+<div class="summary" v-if="isAdmin && page==='网络总览'"><div v-for="(k,i) in metrics" :key="k[0]"><span class="stat-icon" :class="'ic-'+i" aria-hidden="true">{{['▦','◉','⇄','◷'][i]}}</span><small>{{k[0]}}</small><strong>{{currentMonth?k[1]:'—'}}</strong></div></div>
+<div class="dashboard overview" v-if="isAdmin && page==='网络总览'">
+<section class="topology"><div class="heading"><div><h2>网络拓扑</h2><small>按入口 → 出口链路分组 · 中心 TCP 探测（15 秒间隔）</small></div><span class="tag">{{topologyGroups.groups.length}} 组链路 · {{nodes.length}} 节点</span></div>
+<div class="topo-bar" v-if="nodes.length">
+<input type="search" aria-label="搜索拓扑节点" placeholder="搜索节点名称、标识或 IP" v-model="topoSearch" autocorrect="off" autocapitalize="none" spellcheck="false">
+<select aria-label="拓扑筛选" v-model="topoFilter"><option value="all">全部链路</option><option value="offline">仅看离线 / 异常</option><option value="multi">仅看多入口共享出口</option></select>
+<button type="button" v-if="topologyGroups.groups.length+topologyGroups.singles.length>6" @click="topoExpanded=!topoExpanded">{{topoExpanded?'收起高度':'展开全部'}}</button>
+</div>
+<div class="topo-canvas" :class="{expanded:topoExpanded}">
+<template v-if="topologyGroups.groups.length || topologyGroups.singles.length">
+<div class="topo-grid" v-if="topologyGroups.groups.length">
+<div class="topo-link" v-for="g in topologyGroups.groups" :key="g.key" :class="{degraded:g.anyOffline}">
+<div class="topo-entries">
+<button type="button" class="topo-node" :class="{off:!a.online}" v-for="a in g.clients" :key="a.id" :title="(a.region||a.id)+' ('+a.id+')'+(a.connectHost?' · 经 '+a.connectHost:'')" @click="openNode(a)">
+<span class="chip">A</span>
+<span class="topo-node-info"><b>{{a.region||a.id}}</b><small>{{a.connectHost?'内网 '+a.connectHost:(a.host||a.id)}}</small></span>
+<span class="topo-ms">{{a.online?latency(a):'离线'}}</span>
+</button>
+</div>
+<div class="topo-arrow" aria-hidden="true"><span>▸</span></div>
+<button type="button" class="topo-node exit-node" :class="{off:!g.exit.online}" :title="(g.exit.region||g.exit.id)+' ('+g.exit.id+')'" @click="openNode(g.exit)">
+<span class="chip exit">B</span>
+<span class="topo-node-info"><b>{{g.exit.region||g.exit.id}}</b><small>{{g.clients.length>1?g.clients.length+' 入口共享':(g.exit.host||g.exit.id)}}</small></span>
+<span class="topo-ms">{{g.exit.online?latency(g.exit):'离线'}}</span>
+</button>
+</div>
+</div>
+<div class="topo-singles" v-if="topologyGroups.singles.length">
+<span class="topo-singles-label">独立 / 未绑定节点（{{topologyGroups.singles.length}}）</span>
+<div class="topo-singles-grid">
+<button type="button" class="topo-node" :class="{'exit-node':n.role==='B',off:!n.online}" v-for="n in topologyGroups.singles" :key="n.id" @click="openNode(n)">
+<span class="chip" :class="{exit:n.role==='B'}">{{n.role||'A'}}</span>
+<span class="topo-node-info"><b>{{n.region||n.id}}</b><small>{{n.host||n.id}}</small></span>
+<span class="topo-ms">{{n.online?latency(n):'离线'}}</span>
+</button>
+</div>
+</div>
+</template>
+<p v-else class="empty">{{nodes.length?'没有匹配的节点链路，请清空搜索或切换筛选条件。':(currentMonth?'接入节点后即可查看探测结果。':'正在读取节点…')}}</p>
+</div></section>
 <section class="activity"><div class="heading"><div><h2>最近动态</h2><small>节点接入与配置发布</small></div></div><ol class="timeline"><li v-for="e in recent" :key="e.id+e.at+e.text"><time>{{date(e.at)}}</time><b>{{e.region||e.id}}</b><span>{{e.text}}</span></li></ol><p v-if="!recent.length" class="empty">暂无操作记录</p></section>
 <section class="fleet"><div class="heading"><h2>节点状态</h2><button type="button" class="subtle" @click="page='全部节点'">全部节点 →</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="节点状态表"><table><thead><tr><th>节点名称</th><th>角色</th><th>版本</th><th>探测地址</th><th>延迟</th><th>心跳状态</th></tr></thead><tbody><tr v-for="n in nodes" :key="n.id"><td data-label="节点名称"><button type="button" class="link" @click="openNode(n)">{{n.region||n.id}}</button><small>{{n.id}}</small></td><td data-label="角色">{{n.role==='B'?'B · 出口':'A · 入口'}}</td><td data-label="版本" class="mono">{{n.status.version||'—'}}</td><td data-label="探测地址" class="mono">{{n.probe?.address||'—'}}</td><td data-label="延迟">{{latency(n)}}</td><td data-label="心跳状态"><span class="badge" :class="{off:!n.online}">{{n.online?'在线':'离线'}}</span></td></tr></tbody></table></div></section></div>
 <div class="dashboard" v-if="page==='用量账单'"><section><div class="heading"><div><h2>映射月账单</h2><small>北京时间 · 上下行合计 · 1 GiB = 1,073,741,824 字节</small></div><input aria-label="账单月份" type="month" v-model="month" @change="billPage=1;refresh()"></div>
@@ -48,7 +83,7 @@
 <p v-else class="empty">{{bills.length?'没有匹配的账单记录，请调整搜索关键词或筛选条件。':'该月份暂无用量记录。'}}</p>
 <nav class="pager" aria-label="账单分页（底部）" v-if="filteredBills.length>billPageSize"><small>第 {{safeBillPage}} / {{totalBillPages}} 页 · 共 {{filteredBills.length}} 条</small><div class="pager-controls"><button type="button" :disabled="safeBillPage<=1" @click="billPage=1">首页</button><button type="button" :disabled="safeBillPage<=1" @click="billPage=safeBillPage-1">上一页</button><button type="button" :disabled="safeBillPage>=totalBillPages" @click="billPage=safeBillPage+1">下一页</button><button type="button" :disabled="safeBillPage>=totalBillPages" @click="billPage=totalBillPages">末页</button></div></nav>
 </section></div>
-<div class="dashboard" v-if="page==='全部节点'"><section class="node-directory" aria-label="节点目录">
+<div class="dashboard" v-if="isAdmin && page==='全部节点'"><section class="node-directory" aria-label="节点目录">
 <search class="heading"><small>{{nodes.length}} 台节点</small><input type="search" aria-label="搜索全部节点" placeholder="搜索区域或节点标识" v-model="inventorySearch" autocorrect="off" autocapitalize="none" spellcheck="false"></search>
 <p class="empty" v-if="!inventory.length">{{nodes.length?'没有匹配的节点':(isAdmin?'暂无节点，可点击「接入节点」登记。':'暂无已分配节点，请联系管理员。')}}</p>
 <div class="inventory"><div class="asset" v-for="n in inventory" :key="n.id">
@@ -146,7 +181,7 @@
 <nav class="pager" aria-label="用户分页（底部）" v-if="filteredUsers.length>userPageSize"><small>第 {{safeUserPage}} / {{totalUserPages}} 页 · 共 {{filteredUsers.length}} 条</small><div class="pager-controls"><button type="button" :disabled="safeUserPage<=1" @click="userPage=1">首页</button><button type="button" :disabled="safeUserPage<=1" @click="userPage=safeUserPage-1">上一页</button><button type="button" :disabled="safeUserPage>=totalUserPages" @click="userPage=safeUserPage+1">下一页</button><button type="button" :disabled="safeUserPage>=totalUserPages" @click="userPage=totalUserPages">末页</button></div></nav>
 </section></div>
 <main class="rules-page" v-if="page==='转发规则'"><article>
-<section class="node-bar"><label>入口节点 A<select :value="id" :disabled="busy||!entries.length" @change="select(entries.find(n=>n.id===$event.target.value));$event.target.value=id"><option v-for="n in entries" :key="n.id" :value="n.id">{{n.region||n.id}} · {{n.id}}</option></select></label><template v-if="node"><span class="state">{{node.online?'在线':'离线'}} · {{status}}</span><small>出口 B　{{node.status.b||'尚未上报'}}</small><small>最近联系　{{date(node.status.seen)}}</small></template></section>
+<section class="node-bar"><label>入口节点 A<select :value="id" :disabled="busy||!entries.length" @change="select(entries.find(n=>n.id===$event.target.value));$event.target.value=id"><option v-for="n in entries" :key="n.id" :value="n.id">{{n.region||n.id}} · {{n.id}}</option></select></label><template v-if="node"><span class="state">{{node.online?'在线':'离线'}} · {{status}}</span><small v-if="isAdmin">出口 B　{{node.status.b||'尚未上报'}}</small><small>最近联系　{{date(node.status.seen)}}</small></template></section>
 <section v-if="!node">{{isAdmin?'暂无入口节点，请先接入 A。':'暂无已分配的入口节点，请联系管理员。'}}</section><template v-else>
 <p class="error" v-if="node.status.error">{{node.status.error}}</p>
 <p v-if="!form" class="empty">等待该入口节点首次同步映射。</p><section v-if="form"><div class="heading"><div><h2>端口映射</h2><small>共 {{form.rules.length}} 条规则 · 最多支持 2048 条</small></div><div class="actions"><button type="button" :disabled="busy" @click="openRuleModal()">＋ 添加映射</button><button type="button" class="primary" :disabled="busy||!dirty" @click="publish">发布配置</button></div></div><form @submit.prevent="publish" novalidate><fieldset :disabled="busy" style="border:0;padding:0">
@@ -373,7 +408,7 @@ Vue.createApp({
     attachForm:{server:'',client:'',clientIP:'',connectIP:'',region:''},attachError:'',
     upstreamForm:{id:'',generation:'',server:'',connectIP:''},upstreamError:'',
     migrateTarget:null,migrateForm:{host:'',connectHost:'',clientHosts:{}},migrateError:'',
-    nodes:[],inventorySearch:'',
+    nodes:[],inventorySearch:'',topoSearch:'',topoFilter:'all',topoExpanded:false,
     ruleSearch:'',rulePage:1,rulePageSize:20,publishNotice:'',selected:new Set(),batchMsg:'',
     editingRule:null,
     ruleDraft:{port:'',target:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false},
@@ -455,8 +490,35 @@ Vue.createApp({
     userRangeStart(){return this.filteredUsers.length?(this.safeUserPage-1)*this.userPageSize+1:0},
     userRangeEnd(){return Math.min(this.safeUserPage*this.userPageSize,this.filteredUsers.length)},
     isAdmin(){return this.me.role==='admin'},
-    tabs(){return this.isAdmin?['网络总览','转发规则','全部节点','用量账单','访问控制','用户管理']:['网络总览','转发规则','全部节点','用量账单']},
+    tabs(){return this.isAdmin?['网络总览','转发规则','全部节点','用量账单','访问控制','用户管理']:['转发规则','用量账单']},
     avatarChar(){return (this.me.username||'C').slice(0,1).toUpperCase()},
+    topologyGroups(){
+      const q=this.topoSearch.trim().toLowerCase();
+      const byId=new Map(this.nodes.map(n=>[n.id,n]));
+      const used=new Set(),groups=[],singles=[];
+      const match=n=>!q||(n.id+' '+(n.region||'')+' '+(n.host||'')+' '+(n.connectHost||'')).toLowerCase().includes(q);
+      for(const b of this.nodes){
+        if(b.role!=='B')continue;
+        const cids=b.peers?.length?b.peers:(b.peer?[b.peer]:[]);
+        const clients=cids.map(id=>byId.get(id)).filter(a=>a&&a.id!==b.id&&a.role!=='B');
+        if(clients.length){
+          used.add(b.id);clients.forEach(a=>used.add(a.id));
+          const anyOffline=!b.online||clients.some(a=>!a.online);
+          if(this.topoFilter==='offline'&&!anyOffline)continue;
+          if(this.topoFilter==='multi'&&clients.length<2)continue;
+          if(q&&!match(b)&&!clients.some(match))continue;
+          groups.push({key:b.id,exit:b,clients,anyOffline});
+        }
+      }
+      for(const n of this.nodes){
+        if(used.has(n.id))continue;
+        if(this.topoFilter==='offline'&&n.online)continue;
+        if(this.topoFilter==='multi')continue;
+        if(q&&!match(n))continue;
+        singles.push(n);
+      }
+      return {groups,singles};
+    },
     installedExits(){return this.nodes.filter(n=>n.role==='B'&&n.host&&!n.pendingInstall)},
     attachTargetExit(){return this.installedExits.find(n=>n.id===this.attachForm.server)||null},
     migrateBoundClients(){
@@ -1013,7 +1075,7 @@ Vue.createApp({
         const me=this.me.role?this.me:await api('/api/me');
         if(seq!==this.sequence)return;
         this.me=me;
-        if(me.role!=='admin'&&(this.page==='用户管理'||this.page==='访问控制'))this.page='网络总览';
+        if(me.role!=='admin'&&this.page!=='转发规则'&&this.page!=='用量账单')this.page='转发规则';
         const reqs=[api('/api/nodes'),api('/api/billing?month='+encodeURIComponent(this.month))];
         if(me.role==='admin'){reqs.push(api('/api/users'));reqs.push(api('/api/access'))}
         const [nodes,bill,users,access]=await Promise.all(reqs);

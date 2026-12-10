@@ -381,15 +381,21 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if len(parts) != 4 || parts[1] != month {
 				continue
 			}
-			for _, id := range []string{baseExitID(parts[0]), parts[2]} {
-				if allowed != nil && !allowed[id] {
-					continue
+			exitID := baseExitID(parts[0])
+			clientID := parts[2]
+			if allowed == nil || (allowed[exitID] && allowed[clientID]) {
+				if usage[exitID] == nil {
+					usage[exitID] = &control.Bytes{}
 				}
-				if usage[id] == nil {
-					usage[id] = &control.Bytes{}
+				usage[exitID].Up += b.Up
+				usage[exitID].Down += b.Down
+			}
+			if clientID != exitID && (allowed == nil || allowed[clientID]) {
+				if usage[clientID] == nil {
+					usage[clientID] = &control.Bytes{}
 				}
-				usage[id].Up += b.Up
-				usage[id].Down += b.Down
+				usage[clientID].Up += b.Up
+				usage[clientID].Down += b.Down
 			}
 			if allowed == nil || allowed[parts[2]] {
 				if p, pe := strconv.Atoi(parts[3]); pe == nil && p > 0 && p <= 65535 {
@@ -419,7 +425,9 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if n.Install != nil {
 				host = n.Install.Host
-				connectHost = n.Install.ConnectHost
+				if sess.Admin {
+					connectHost = n.Install.ConnectHost
+				}
 				if n.Role != "B" && (allowed == nil || allowed[n.Install.Peer]) {
 					peer = n.Install.Peer
 				} else if n.Role == "B" && peer == "" && len(peers) == 0 && (allowed == nil || allowed[n.Install.Peer]) {
@@ -459,6 +467,10 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				_, accessOverride = c.access.Nodes[n.ID]
 			}
 			s := c.live[n.ID]
+			if !sess.Admin {
+				s.B = ""
+				s.Version = ""
+			}
 			rows = append(rows, row{Usage: usage[n.ID], PortUsage: portUsage[n.ID], Host: host, ConnectHost: connectHost, Peer: peer, Peers: peers, SharedWith: owners[n.ID], PendingInstall: pending, Migration: migView, AccessVersion: accessVer, AccessOverride: accessOverride, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })

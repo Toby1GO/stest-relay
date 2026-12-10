@@ -387,12 +387,11 @@ func (s *sessions) gate(w http.ResponseWriter, r *http.Request) (sessionInfo, bo
 func (s *sessions) me(sess sessionInfo) map[string]any {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ver := install.Version()
 	if sess.Admin {
-		return map[string]any{"username": sess.Username, "role": "admin", "note": "", "version": ver}
+		return map[string]any{"username": sess.Username, "role": "admin", "note": "", "version": install.Version()}
 	}
 	u := s.users[sess.Username]
-	return map[string]any{"username": u.Username, "role": "user", "note": u.Note, "version": ver}
+	return map[string]any{"username": u.Username, "role": "user", "note": u.Note}
 }
 
 func (s *sessions) allowedNodes(sess sessionInfo) map[string]bool {
