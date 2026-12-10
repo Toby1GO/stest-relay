@@ -41,6 +41,18 @@ type listener struct {
 	g *group
 }
 
+func (g *group) closeActive() {
+	g.mu.Lock()
+	sockets := make([]*tracked, 0, len(g.active))
+	for t := range g.active {
+		sockets = append(sockets, t)
+	}
+	g.mu.Unlock()
+	for _, t := range sockets {
+		t.Close()
+	}
+}
+
 func (l listener) Accept() (net.Conn, error) {
 	c, e := l.Listener.Accept()
 	if e != nil {
@@ -134,6 +146,7 @@ func run(ctx context.Context, role string, c config, mode string) (err error) {
 		if e != nil {
 			return e
 		}
+		m.meter.onRevoke = g.closeActive
 		meterCtx, stopMeter := context.WithCancel(ctx)
 		meterDone := make(chan struct{})
 		go func() { defer close(meterDone); m.meter.run(meterCtx, c) }()

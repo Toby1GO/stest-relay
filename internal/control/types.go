@@ -39,17 +39,27 @@ type Plan struct {
 	Ports string    `json:"ports"`
 }
 
+type Upstream struct {
+	Version     string `json:"version"`
+	Host        string `json:"host"`
+	Port        string `json:"port,omitempty"`
+	Token       string `json:"token,omitempty"`
+	Certificate string `json:"certificate"`
+}
+
 type Revision struct {
 	Version string `json:"version"`
 	Plan    Plan   `json:"plan"`
 }
 type Heartbeat struct {
-	Applied   string `json:"applied"`
-	Tried     string `json:"tried"`
-	Error     string `json:"error"`
-	B         string `json:"b"`
-	Initial   *Plan  `json:"initial,omitempty"`
-	Exhausted []int  `json:"exhausted,omitempty"`
+	Applied         string `json:"applied"`
+	Tried           string `json:"tried"`
+	Error           string `json:"error"`
+	B               string `json:"b"`
+	UpstreamApplied string `json:"upstreamApplied,omitempty"`
+	UpstreamError   string `json:"upstreamError,omitempty"`
+	Initial         *Plan  `json:"initial,omitempty"`
+	Exhausted       []int  `json:"exhausted,omitempty"`
 }
 
 var NodeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)

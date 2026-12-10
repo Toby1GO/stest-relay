@@ -325,3 +325,18 @@ dialog::backdrop {overflow:hidden;overscroll-behavior:contain}
   .rule-dialog .dialog-grid {grid-template-columns:minmax(0,1fr)}
   .bill-cell-stack {align-items:flex-start}
 }
+.asset-buttons.four {grid-template-columns:repeat(2,minmax(0,1fr))}
+.asset-buttons button.mig-btn {background:#f2eafa;color:#6c369c}
+.mig-box {margin:8px 0;padding:9px 10px;border-radius:10px;background:#fff8eb;border:1px solid #f0d7a8;font-size:12px}
+.mig-box.ready {background:#eaf8f0;border-color:#b7e4c7}
+.mig-box-head {display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}
+.mig-box-actions {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.mig-box-actions button {flex:1 1 auto;padding:5px 8px;font-size:12px}
+.mig-clients {margin-top:12px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#f7f9fc}
+.mig-clients legend {font-weight:600;font-size:13px;padding:0 4px}
+.mig-client-row {padding:8px 0;border-top:1px solid var(--line)}
+.mig-client-row:first-of-type {border-top:0;padding-top:4px}
+.mig-client-head {display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+.multi-group {margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#fff}
+.multi-group-children {margin:6px 0 0 22px;display:grid;gap:5px}
+.multi-group-children .pair-option {margin:0;padding:6px 8px}

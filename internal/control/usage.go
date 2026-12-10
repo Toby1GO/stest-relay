@@ -33,3 +33,14 @@ type ExitReport struct {
 	Port  int              `json:"port"`
 	Usage map[string]Bytes `json:"usage"`
 }
+
+type ExitClient struct {
+	Token string `json:"token"`
+	Owner string `json:"owner"`
+}
+
+type ExitSyncResponse struct {
+	Version       string       `json:"version,omitempty"`
+	Clients       []ExitClient `json:"clients,omitempty"`
+	RevokedStatic []string     `json:"revokedStatic,omitempty"`
+}

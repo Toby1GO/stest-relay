@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	mgmt "stest-relay/internal/control"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,13 +21,55 @@ import (
 type agentCache struct {
 	ID, Center string
 	Revision   revision
+	Upstream   *mgmt.Upstream `json:"upstream,omitempty"`
 }
 type nodeAgent struct {
 	id, endpoint, token, path string
 	http                      *http.Client
 	current                   revision
+	upstream                  *mgmt.Upstream
 	h                         heartbeat
 	f                         *liveForwards
+}
+
+func (a *nodeAgent) applyUpstream(u *mgmt.Upstream, persist bool) error {
+	if u == nil || u.Version == "" || strings.TrimSpace(u.Host) == "" || strings.TrimSpace(u.Certificate) == "" {
+		return errors.New("上游配置不完整")
+	}
+	host := strings.TrimSpace(u.Host)
+	port := strings.TrimSpace(u.Port)
+	if port == "" && a.f != nil && a.f.base != nil {
+		port = a.f.base.cfg.port("server.port")
+	}
+	if port == "" {
+		port = "8001"
+	}
+	n, pe := strconv.Atoi(port)
+	if pe != nil || n < 1 || n > 65535 {
+		return errors.New("上游端口无效")
+	}
+	tlsCfg, err := clientTLSFromPEM(host, []byte(u.Certificate))
+	if err != nil {
+		return err
+	}
+	copied := *u
+	copied.Host = host
+	copied.Port = port
+	if persist {
+		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, &copied}); err != nil {
+			return err
+		}
+	}
+	if a.f != nil {
+		if err := a.f.setUpstream(host, port, copied.Token, tlsCfg); err != nil {
+			return err
+		}
+	}
+	a.upstream = &copied
+	a.h.B = net.JoinHostPort(host, port)
+	a.h.UpstreamApplied = copied.Version
+	a.h.UpstreamError = ""
+	return nil
 }
 
 func newAgent(cfg config, f *liveForwards, initial plan) (*nodeAgent, error) {
@@ -59,6 +102,11 @@ func newAgent(cfg config, f *liveForwards, initial plan) (*nodeAgent, error) {
 			return nil, errors.New("节点缓存不属于当前中心或节点，请为新节点指定独立 center.cache")
 		}
 		a.current = cache.Revision
+		if cache.Upstream != nil {
+			if ue := a.applyUpstream(cache.Upstream, false); ue != nil {
+				return nil, ue
+			}
+		}
 	} else if !os.IsNotExist(e) {
 		return nil, e
 	}
@@ -82,7 +130,7 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		}
 		req.Header.Set("Authorization", "Bearer "+a.token)
 		req.Header.Set("X-Node-ID", a.id)
-		req.Header.Set("X-Port-Policy", "2")
+		req.Header.Set("X-Port-Policy", "3")
 		req.Header.Set("Content-Type", "application/json")
 		res, e := a.http.Do(req)
 		if e != nil {
@@ -99,10 +147,11 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 				restricted.Version = "revoked"
 				restricted.Plan.Rules = nil
 				a.f.revoke()
-				if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, restricted}); err != nil {
+				if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, restricted, nil}); err != nil {
 					return err
 				}
 				a.current = restricted
+				a.upstream = nil
 				a.h.Applied = restricted.Version
 			}
 			return fmt.Errorf("中心 HTTP %d: %.200s", res.StatusCode, body)
@@ -110,14 +159,26 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		var reply struct {
 			Bootstrap bool
 			Desired   *revision
-			Month     string        `json:"month"`
-			Usage     map[int]int64 `json:"usage"`
+			Upstream  *mgmt.Upstream `json:"upstream"`
+			Month     string         `json:"month"`
+			Usage     map[int]int64  `json:"usage"`
 		}
 		if e = json.Unmarshal(body, &reply); e != nil {
 			return e
 		}
 		if a.f != nil && (reply.Month != "" || len(reply.Usage) > 0) {
 			a.f.syncUsage(reply.Month, reply.Usage)
+		}
+		upstreamChanged := false
+		if reply.Upstream != nil && reply.Upstream.Version != a.h.UpstreamApplied {
+			if !(i > 0 && a.h.UpstreamError != "") {
+				if ue := a.applyUpstream(reply.Upstream, true); ue != nil {
+					a.h.UpstreamError = ue.Error()
+					log.Printf("center upstream apply: %v", ue)
+				} else {
+					upstreamChanged = true
+				}
+			}
 		}
 		a.h.Initial = nil
 		if reply.Bootstrap {
@@ -126,16 +187,19 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		}
 		v := reply.Desired
 		if v == nil {
+			if upstreamChanged {
+				continue
+			}
 			if a.f != nil && a.f.usage != nil {
 				_ = a.f.usage.save()
 			}
 			return nil
 		}
-		if i > 0 && a.h.Tried == v.Version && a.h.Error != "" {
+		if i > 0 && a.h.Tried == v.Version && a.h.Error != "" && !upstreamChanged {
 			return nil
 		}
 		a.h.Tried = v.Version
-		e = a.f.apply(v.Plan, func() error { return mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, *v}) })
+		e = a.f.apply(v.Plan, func() error { return mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, *v, a.upstream}) })
 		if e != nil {
 			a.h.Error = e.Error()
 			log.Printf("center apply: %v", e)

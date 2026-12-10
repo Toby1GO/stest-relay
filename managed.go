@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/tls"
+	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -88,6 +90,43 @@ func (f *liveForwards) apply(p plan, persist func() error) error {
 	defer f.mu.Unlock()
 	f.closed = false
 	return f.applyLocked(p, persist)
+}
+
+func (f *liveForwards) setUpstream(host, port, token string, tlsCfg *tls.Config) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.base == nil {
+		return errors.New("missing base client")
+	}
+	nextCfg := maps.Clone(f.base.cfg)
+	if nextCfg == nil {
+		nextCfg = config{}
+	}
+	nextCfg["server.host"] = host
+	if port != "" {
+		nextCfg["server.port"] = port
+	}
+	if token != "" {
+		nextCfg["client.auth.token"] = token
+	}
+	f.base = &client{cfg: nextCfg, tls: tlsCfg}
+	if f.lastPlan != nil && !f.closed {
+		planCfg, e := planConfig(*f.lastPlan, f.base.cfg)
+		if e != nil {
+			return e
+		}
+		next := &client{cfg: planCfg, tls: tlsCfg}
+		for _, r := range f.lastPlan.Rules {
+			b := f.active[r.Port]
+			if b == nil {
+				continue
+			}
+			guard := b.guard
+			m := fixedTarget{strconv.Itoa(r.Port), strings.TrimSpace(r.Target)}
+			b.handle = func(c net.Conn) { next.forward(c, m, guard) }
+		}
+	}
+	return nil
 }
 
 func (f *liveForwards) applyLocked(p plan, persist func() error) error {

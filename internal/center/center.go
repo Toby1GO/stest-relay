@@ -43,20 +43,30 @@ type entry struct {
 	Text string    `json:"text"`
 }
 type managedNode struct {
-	Install *enrollment `json:"enrollment,omitempty"`
-	Role    string      `json:"role,omitempty"`
-	ID      string      `json:"id"`
-	Region  string      `json:"region"`
-	Secret  string      `json:"secret,omitempty"` // only the hash is stored
-	Desired *revision   `json:"desired"`
-	History []entry     `json:"history"`
+	Install       *enrollment       `json:"enrollment,omitempty"`
+	Role          string            `json:"role,omitempty"`
+	ID            string            `json:"id"`
+	Region        string            `json:"region"`
+	Secret        string            `json:"secret,omitempty"` // only the hash is stored
+	Desired       *revision         `json:"desired"`
+	Upstream      *control.Upstream `json:"upstream,omitempty"`
+	Migration     *migration        `json:"migration,omitempty"`
+	RevokedStatic []string          `json:"revokedStatic,omitempty"`
+	Incarnation   int               `json:"incarnation,omitempty"`
+	RetireSecret  string            `json:"retireSecret,omitempty"`
+	RetireUntil   time.Time         `json:"retireUntil,omitempty"`
+	RetireIncarn  int               `json:"retireIncarn,omitempty"`
+	History       []entry           `json:"history"`
 }
 type heartbeat = control.Heartbeat
 type observed struct {
 	heartbeat
-	Seen          time.Time `json:"seen"`
-	PortPolicy    bool      `json:"portPolicy"`
-	TrafficPolicy bool      `json:"trafficPolicy"`
+	Seen           time.Time `json:"seen"`
+	PortPolicy     bool      `json:"portPolicy"`
+	TrafficPolicy  bool      `json:"trafficPolicy"`
+	UpstreamPolicy bool      `json:"upstreamPolicy"`
+	ExitSync       bool      `json:"exitSync"`
+	Port           int       `json:"port,omitempty"`
 }
 type center struct {
 	bootstrapURL, pin, centerPEM string
@@ -65,6 +75,7 @@ type center struct {
 	mu                           sync.Mutex
 	nodes                        map[string]managedNode
 	live                         map[string]observed
+	liveStaged                   map[string]observed
 	path                         string
 	auth                         *sessions
 }
@@ -250,6 +261,36 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.pair(w, r)
+	case r.URL.Path == "/api/nodes/attach" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.attachClient(w, r)
+	case r.URL.Path == "/api/nodes/upstream" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.switchUpstream(w, r)
+	case r.URL.Path == "/api/nodes/migrate" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.startMigration(w, r)
+	case r.URL.Path == "/api/nodes/migrate/renew" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.renewMigration(w, r)
+	case r.URL.Path == "/api/nodes/migrate/complete" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.completeMigration(w, r)
+	case r.URL.Path == "/api/nodes/migrate/cancel" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.cancelMigration(w, r)
 	case r.URL.Path == "/api/nodes/install" && r.Method == "POST":
 		if !requireAdmin() {
 			return
@@ -283,13 +324,28 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		c.setRate(w, r)
 	case r.URL.Path == "/api/nodes" && r.Method == "GET":
+		type migrationView struct {
+			Host           string            `json:"host"`
+			ConnectHost    string            `json:"connectHost,omitempty"`
+			ClientHosts    map[string]string `json:"clientHosts,omitempty"`
+			StartedAt      time.Time         `json:"startedAt"`
+			Until          time.Time         `json:"until"`
+			Ready          bool              `json:"ready"`
+			ReadyAt        time.Time         `json:"readyAt,omitempty"`
+			PendingInstall bool              `json:"pendingInstall"`
+			Online         bool              `json:"online"`
+			StagedB        string            `json:"stagedB,omitempty"`
+		}
 		type row struct {
 			Usage          *control.Bytes `json:"usage,omitempty"`
 			PortUsage      map[int]int64  `json:"portUsage,omitempty"`
 			Host           string         `json:"host,omitempty"`
+			ConnectHost    string         `json:"connectHost,omitempty"`
 			Peer           string         `json:"peer,omitempty"`
+			Peers          []string       `json:"peers,omitempty"`
 			SharedWith     []string       `json:"sharedWith,omitempty"`
 			PendingInstall bool           `json:"pendingInstall"`
+			Migration      *migrationView `json:"migration,omitempty"`
 			Probe          probe          `json:"probe"`
 			managedNode
 			Generation string   `json:"generation"`
@@ -310,7 +366,7 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if len(parts) != 4 || parts[1] != month {
 				continue
 			}
-			for _, id := range []string{parts[0], parts[2]} {
+			for _, id := range []string{baseExitID(parts[0]), parts[2]} {
 				if allowed != nil && !allowed[id] {
 					continue
 				}
@@ -334,18 +390,54 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			generation := digest(n.Secret)
-			host, peer, pending := "", "", false
+			host, connectHost, peer, pending := "", "", "", false
+			var peers []string
+			if n.Role == "B" {
+				for _, cid := range c.boundClientsLocked(n.ID) {
+					if allowed == nil || allowed[cid] {
+						peers = append(peers, cid)
+					}
+				}
+				if len(peers) == 1 {
+					peer = peers[0]
+				}
+			}
 			if n.Install != nil {
 				host = n.Install.Host
-				if allowed == nil || allowed[n.Install.Peer] {
+				connectHost = n.Install.ConnectHost
+				if n.Role != "B" && (allowed == nil || allowed[n.Install.Peer]) {
+					peer = n.Install.Peer
+				} else if n.Role == "B" && peer == "" && len(peers) == 0 && (allowed == nil || allowed[n.Install.Peer]) {
 					peer = n.Install.Peer
 				}
 				pending = n.Install.TicketHash != ""
 			}
+			var migView *migrationView
+			if sess.Admin && n.Migration != nil {
+				staged := c.liveStaged[n.ID]
+				migView = &migrationView{
+					Host:           n.Migration.Host,
+					ConnectHost:    n.Migration.ConnectHost,
+					ClientHosts:    cloneMap(n.Migration.ClientHosts),
+					StartedAt:      n.Migration.StartedAt,
+					Until:          n.Migration.Until,
+					Ready:          n.Migration.Ready,
+					ReadyAt:        n.Migration.ReadyAt,
+					PendingInstall: n.Migration.TicketHash != "",
+					Online:         time.Since(staged.Seen) < 50*time.Second,
+					StagedB:        staged.B,
+				}
+			}
 			n.Secret = ""
 			n.Install = nil
+			n.Upstream = nil
+			n.Migration = nil
+			n.RevokedStatic = nil
+			n.RetireSecret = ""
+			n.RetireUntil = time.Time{}
+			n.RetireIncarn = 0
 			s := c.live[n.ID]
-			rows = append(rows, row{Usage: usage[n.ID], PortUsage: portUsage[n.ID], Host: host, Peer: peer, SharedWith: owners[n.ID], PendingInstall: pending, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
+			rows = append(rows, row{Usage: usage[n.ID], PortUsage: portUsage[n.ID], Host: host, ConnectHost: connectHost, Peer: peer, Peers: peers, SharedWith: owners[n.ID], PendingInstall: pending, Migration: migView, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 		jsonOut(w, rows)
@@ -395,13 +487,30 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "节点已变更，请刷新后重试", 409)
 			return
 		}
+		var peerBackup *managedNode
+		peerID := ""
+		if n.Role != "B" && n.Install != nil && n.Install.Peer != "" {
+			if bNode, exists := c.nodes[n.Install.Peer]; exists && bNode.Role == "B" {
+				copied := bNode
+				peerBackup = &copied
+				peerID = bNode.ID
+				if !slices.Contains(bNode.RevokedStatic, n.ID) {
+					bNode.RevokedStatic = append(bNode.RevokedStatic, n.ID)
+				}
+				c.nodes[bNode.ID] = bNode
+			}
+		}
 		delete(c.nodes, in.ID)
 		if e := control.SaveJSON(c.path, c.nodes); e != nil {
 			c.nodes[in.ID] = n
+			if peerBackup != nil {
+				c.nodes[peerID] = *peerBackup
+			}
 			http.Error(w, e.Error(), 500)
 			return
 		}
 		delete(c.live, in.ID)
+		delete(c.liveStaged, in.ID)
 		delete(c.probes, in.ID)
 		_ = c.auth.removeNode(in.ID)
 		jsonOut(w, struct{}{})
@@ -467,7 +576,14 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 	defer c.mu.Unlock()
 	n, ok := c.nodes[r.Header.Get("X-Node-ID")]
 	token, has := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || n.Role == "B" || !has || subtle.ConstantTimeCompare([]byte(n.Secret), []byte(digest(token))) != 1 {
+	if !ok || n.Role == "B" || !has {
+		http.Error(w, "无效的节点凭据", 401)
+		return
+	}
+	tokenHash := digest(token)
+	isActive := subtle.ConstantTimeCompare([]byte(n.Secret), []byte(tokenHash)) == 1
+	isStaged := !isActive && n.Migration != nil && n.Migration.Secret != "" && subtle.ConstantTimeCompare([]byte(n.Migration.Secret), []byte(tokenHash)) == 1
+	if !isActive && !isStaged {
 		http.Error(w, "无效的节点凭据", 401)
 		return
 	}
@@ -476,8 +592,59 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, e.Error(), 400)
 		return
 	}
-	if len(h.Error) > 2048 || len(h.B) > 512 || len(h.Exhausted) > 2048 {
+	if len(h.Error) > 2048 || len(h.B) > 512 || len(h.Exhausted) > 2048 || len(h.UpstreamError) > 2048 {
 		http.Error(w, "状态过长", 400)
+		return
+	}
+	now := time.Now()
+	month := control.Month(now)
+	portUsage := c.nodePortUsageLocked(n.ID, month)
+	policyVer, _ := strconv.Atoi(r.Header.Get("X-Port-Policy"))
+	if isStaged {
+		mig := *n.Migration
+		if !mig.Ready || mig.TicketHash != "" {
+			mig.Ready = true
+			if mig.ReadyAt.IsZero() {
+				mig.ReadyAt = now.UTC()
+			}
+			mig.TicketHash = ""
+			mig.NodeKey = ""
+			n.Migration = &mig
+			if e := c.commit(n, "迁移目标新机器已上线就绪（"+mig.Host+"）"); e != nil {
+				http.Error(w, "save failed", 500)
+				return
+			}
+		}
+		h.Initial = nil
+		c.liveStaged[n.ID] = observed{
+			heartbeat:      h,
+			Seen:           now.UTC(),
+			PortPolicy:     policyVer >= 1,
+			TrafficPolicy:  policyVer >= 2,
+			UpstreamPolicy: policyVer >= 3,
+		}
+		resp := map[string]any{}
+		if policyVer >= 2 {
+			resp["month"] = month
+			if len(portUsage) > 0 {
+				resp["usage"] = portUsage
+			}
+		}
+		if n.Desired != nil {
+			staged := *n.Desired
+			staged.Version = "mig-" + staged.Version
+			oldHost := ""
+			if n.Install != nil {
+				oldHost = n.Install.Host
+			}
+			if staged.Plan.IP == "" || staged.Plan.IP == oldHost {
+				staged.Plan.IP = mig.Host
+			}
+			if staged.Version != h.Applied {
+				resp["desired"] = staged
+			}
+		}
+		jsonOut(w, resp)
 		return
 	}
 	if n.Desired == nil {
@@ -500,9 +667,6 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	now := time.Now()
-	month := control.Month(now)
-	portUsage := c.nodePortUsageLocked(n.ID, month)
 	for _, rule := range n.Desired.Plan.Rules {
 		if !rule.Restricted(now) && !rule.QuotaExceeded(portUsage[rule.Port]) && !slices.Contains(h.Exhausted, rule.Port) {
 			c.scheduleProbe(n, r, rule.Port)
@@ -525,13 +689,27 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, e.Error(), 500)
 			return
 		}
+		n = c.nodes[n.ID]
 	}
-	policyVer, _ := strconv.Atoi(r.Header.Get("X-Port-Policy"))
+	if n.Upstream != nil && h.UpstreamApplied == n.Upstream.Version && prev.UpstreamApplied != h.UpstreamApplied {
+		if e := c.commit(c.nodes[n.ID], "出口已切换至 "+h.B); e != nil {
+			http.Error(w, e.Error(), 500)
+			return
+		}
+		n = c.nodes[n.ID]
+	} else if h.UpstreamError != "" && prev.UpstreamError != h.UpstreamError {
+		if e := c.commit(c.nodes[n.ID], "切换出口失败："+h.UpstreamError); e != nil {
+			http.Error(w, e.Error(), 500)
+			return
+		}
+		n = c.nodes[n.ID]
+	}
 	c.live[n.ID] = observed{
-		heartbeat:     h,
-		Seen:          now.UTC(),
-		PortPolicy:    policyVer >= 1,
-		TrafficPolicy: policyVer >= 2,
+		heartbeat:      h,
+		Seen:           now.UTC(),
+		PortPolicy:     policyVer >= 1,
+		TrafficPolicy:  policyVer >= 2,
+		UpstreamPolicy: policyVer >= 3,
 	}
 	resp := map[string]any{}
 	if policyVer >= 2 {
@@ -539,6 +717,9 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		if len(portUsage) > 0 {
 			resp["usage"] = portUsage
 		}
+	}
+	if policyVer >= 3 && n.Upstream != nil && n.Upstream.Version != h.UpstreamApplied {
+		resp["upstream"] = n.Upstream
 	}
 	if needsPolicy(n.Desired.Plan) && !c.live[n.ID].PortPolicy {
 		// Old agents ignore policy fields. Send only unrestricted rules, and
@@ -618,7 +799,7 @@ func New(path, password string) (http.Handler, error) {
 	if e != nil {
 		return nil, e
 	}
-	c := &center{book: ledger, probes: map[string]probe{}, path: path, auth: auth, nodes: map[string]managedNode{}, live: map[string]observed{}}
+	c := &center{book: ledger, probes: map[string]probe{}, path: path, auth: auth, nodes: map[string]managedNode{}, live: map[string]observed{}, liveStaged: map[string]observed{}}
 	b, e := os.ReadFile(path)
 	if e == nil {
 		if e = json.Unmarshal(b, &c.nodes); e != nil {

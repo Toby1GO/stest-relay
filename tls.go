@@ -15,6 +15,10 @@ func clientTLS(host, path string) (*tls.Config, error) {
 	if e != nil {
 		return nil, e
 	}
+	return clientTLSFromPEM(host, certs)
+}
+
+func clientTLSFromPEM(host string, certs []byte) (*tls.Config, error) {
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(certs) {
 		return nil, errors.New("invalid server certificate PEM")

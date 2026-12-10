@@ -77,24 +77,27 @@ func serveTunnel(raw net.Conn, tokens []string, m *monitor) {
 	if e != nil || t != auth {
 		return
 	}
-	ok := 0
-	for _, s := range tokens {
-		ok |= subtle.ConstantTimeCompare([]byte(s), []byte(token))
+	var allowed bool
+	var owner string
+	if m != nil && m.meter != nil {
+		allowed, owner = m.meter.authenticate(token, tokens)
+	} else {
+		ok := 0
+		for _, s := range tokens {
+			ok |= subtle.ConstantTimeCompare([]byte(s), []byte(token))
+		}
+		allowed = ok == 1
 	}
-	if ok != 1 {
+	if !allowed {
 		send(raw, failure, []byte("token验证失败"))
 		return
 	}
 	t, addr, e := control(raw)
 	count := func(in bool, n int) { m.add(token, in, n) }
 	if t == meteredConnect || t == meteredSocks {
-		var owner string
-		if m.meter != nil {
-			owner = m.meter.owners[token]
-		}
 		portText, target, found := strings.Cut(addr, " ")
 		port, pe := strconv.Atoi(portText)
-		if owner == "" || !found || pe != nil || port < 1 || port > 65535 {
+		if m == nil || m.meter == nil || owner == "" || !found || pe != nil || port < 1 || port > 65535 {
 			send(raw, failure, []byte("meter identity rejected"))
 			return
 		}

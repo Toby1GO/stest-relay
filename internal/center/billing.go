@@ -75,12 +75,33 @@ func (c *center) scheduleProbe(n managedNode, r *http.Request, port int) {
 		}
 	}()
 }
+func ledgerExitKey(id string, incarnation int) string {
+	if incarnation <= 0 {
+		return id
+	}
+	return fmt.Sprintf("%s#%d", id, incarnation)
+}
+
+func baseExitID(raw string) string {
+	id, _, _ := strings.Cut(raw, "#")
+	return id
+}
+
 func (c *center) exitReport(w http.ResponseWriter, r *http.Request) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n, ok := c.nodes[r.Header.Get("X-Node-ID")]
 	key, has := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || n.Role != "B" || !has || subtle.ConstantTimeCompare([]byte(n.Secret), []byte(digest(key))) != 1 {
+	if !ok || n.Role != "B" || !has {
+		http.Error(w, "invalid exit credential", 401)
+		return
+	}
+	now := time.Now().UTC()
+	keyHash := digest(key)
+	isActive := subtle.ConstantTimeCompare([]byte(n.Secret), []byte(keyHash)) == 1
+	isStaged := !isActive && n.Migration != nil && n.Migration.Secret != "" && subtle.ConstantTimeCompare([]byte(n.Migration.Secret), []byte(keyHash)) == 1
+	isRetiring := !isActive && !isStaged && n.RetireSecret != "" && now.Before(n.RetireUntil) && subtle.ConstantTimeCompare([]byte(n.RetireSecret), []byte(keyHash)) == 1
+	if !isActive && !isStaged && !isRetiring {
 		http.Error(w, "invalid exit credential", 401)
 		return
 	}
@@ -89,6 +110,13 @@ func (c *center) exitReport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid report", 400)
 		return
 	}
+	incarnation := n.Incarnation
+	if isStaged {
+		incarnation = n.Incarnation + 1
+	} else if isRetiring {
+		incarnation = n.RetireIncarn
+	}
+	exitPrefix := ledgerExitKey(n.ID, incarnation)
 	counters := maps.Clone(c.book.Counters)
 	changed := false
 	for k, b := range report.Usage {
@@ -96,7 +124,7 @@ func (c *center) exitReport(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid counter", 400)
 			return
 		}
-		id := n.ID + "/" + k
+		id := exitPrefix + "/" + k
 		old := counters[id]
 		next := control.Bytes{Up: max(old.Up, b.Up), Down: max(old.Down, b.Down)}
 		if old != next {
@@ -113,14 +141,46 @@ func (c *center) exitReport(w http.ResponseWriter, r *http.Request) {
 		}
 		c.book = next
 	}
+	exitSync := r.Header.Get("X-Exit-Sync") == "1"
+	if isRetiring {
+		jsonOut(w, struct{}{})
+		return
+	}
+	if isStaged {
+		c.liveStaged[n.ID] = observed{Seen: now, ExitSync: exitSync, Port: report.Port}
+		if n.Migration.Certificate != "" && exitSync && (!n.Migration.Ready || n.Migration.TicketHash != "") {
+			mig := *n.Migration
+			mig.Ready = true
+			if mig.ReadyAt.IsZero() {
+				mig.ReadyAt = now
+			}
+			mig.TicketHash = ""
+			mig.NodeKey = ""
+			n.Migration = &mig
+			if e := c.commit(n, "迁移目标 B 已上线就绪（"+mig.Host+"）"); e != nil {
+				http.Error(w, "save failed", 500)
+				return
+			}
+		}
+		if exitSync {
+			jsonOut(w, c.buildExitSyncLocked(n.ID, true))
+			return
+		}
+		jsonOut(w, struct{}{})
+		return
+	}
 	if n.Install != nil && n.Install.Certificate != "" {
 		if e := c.finishInstall(n); e != nil {
 			http.Error(w, "save failed", 500)
 			return
 		}
 	}
-	c.live[n.ID] = observed{Seen: time.Now().UTC()}
+	c.live[n.ID] = observed{Seen: now, ExitSync: exitSync, Port: report.Port}
 	c.scheduleProbe(n, r, report.Port)
+	if exitSync {
+		jsonOut(w, c.buildExitSyncLocked(n.ID, false))
+		return
+	}
 	jsonOut(w, struct{}{})
 }
 func validBucket(k string) bool {
