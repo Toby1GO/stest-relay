@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,11 +70,16 @@ type liveForwards struct {
 	acceptors  sync.WaitGroup
 	g          *group
 	base       *client
+	access     atomic.Pointer[mgmt.AccessMatcher]
 	onError    func(error)
 	usage      *usageStore
 	lastPlan   *plan
 	monthTimer *time.Timer
 	closed     bool
+}
+
+func (f *liveForwards) setAccess(m *mgmt.AccessMatcher) {
+	f.access.Store(m)
 }
 
 func (f *liveForwards) ensureUsageLocked() *usageStore {
@@ -109,13 +115,13 @@ func (f *liveForwards) setUpstream(host, port, token string, tlsCfg *tls.Config)
 	if token != "" {
 		nextCfg["client.auth.token"] = token
 	}
-	f.base = &client{cfg: nextCfg, tls: tlsCfg}
+	f.base = &client{cfg: nextCfg, tls: tlsCfg, access: &f.access}
 	if f.lastPlan != nil && !f.closed {
 		planCfg, e := planConfig(*f.lastPlan, f.base.cfg)
 		if e != nil {
 			return e
 		}
-		next := &client{cfg: planCfg, tls: tlsCfg}
+		next := &client{cfg: planCfg, tls: tlsCfg, access: &f.access}
 		for _, r := range f.lastPlan.Rules {
 			b := f.active[r.Port]
 			if b == nil {
@@ -134,7 +140,7 @@ func (f *liveForwards) applyLocked(p plan, persist func() error) error {
 	if e != nil {
 		return e
 	}
-	next := &client{cfg: cfg, tls: f.base.tls}
+	next := &client{cfg: cfg, tls: f.base.tls, access: &f.access}
 	usage := f.ensureUsageLocked()
 	added := map[int]*binding{}
 	defer func() {

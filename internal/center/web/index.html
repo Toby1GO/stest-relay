@@ -4,10 +4,10 @@
 <script src="/vue.js"></script>
 <body><div id="app" v-cloak>
 <div class="shell">
-<nav class="rail" aria-label="主导航"><div class="brand"><i class="mark" aria-hidden="true"></i>STest</div><div class="rail-label">工作空间</div>
+<nav class="rail" aria-label="主导航"><div class="brand"><i class="mark" aria-hidden="true"></i>STest<span class="ver-pill" v-if="me.version">{{me.version}}</span></div><div class="rail-label">工作空间</div>
 <button type="button" v-for="(tab,i) in tabs" :key="tab" :class="{current:page===tab}" :aria-current="page===tab?'page':null" @click="page=tab"><i class="nav-icon" :class="'nav-'+i"></i>{{tab}}</button>
-<div class="rail-foot"><span class="avatar">{{avatarChar}}</span><div>{{me.note||me.username||'管理中心'}}<small>{{isAdmin?'总控管理员':'客户工作区'}}</small></div></div></nav>
-<div class="workspace"><div class="topline"><span>工作空间 <em>/</em> <b>{{page}}</b></span><time v-if="currentMonth">更新于 {{new Date(now).toLocaleTimeString('zh-CN',{hour12:false})}}</time></div>
+<div class="rail-foot"><span class="avatar">{{avatarChar}}</span><div>{{me.note||me.username||'管理中心'}}<small>{{isAdmin?'总控管理员':'客户工作区'}}{{me.version?' · '+me.version:''}}</small></div></div></nav>
+<div class="workspace"><div class="topline"><span>工作空间 <em>/</em> <b>{{page}}</b></span><div class="topline-right"><span class="ver-pill" v-if="me.version">中心 {{me.version}}</span><time v-if="currentMonth">更新于 {{new Date(now).toLocaleTimeString('zh-CN',{hour12:false})}}</time></div></div>
 <header><h1>{{page}}</h1><div class="actions"><button type="button" @click="logout">退出登录</button><button type="button" v-if="isAdmin" @click="openRegister">手动接入</button><button type="button" v-if="isAdmin && installedExits.length" @click="openAttach()">＋ 接入新入口</button><button type="button" v-if="isAdmin" class="primary" @click="openPair">＋ 安装一对节点</button></div></header>
 <div v-if="displayError" role="alert" class="error banner">{{displayError}}</div>
 <div v-if="userNotice && page==='用户管理'" role="status" class="notice">{{userNotice}}</div>
@@ -17,7 +17,7 @@
 <div class="canvas"><div class="topology-layout" v-if="nodes.length"><div class="hub"><span class="chip center-chip">C</span><b>管理中心</b></div>
 <div class="branches"><div v-for="n in nodes" :key="n.id" class="branch" :class="{idle:!n.online}"><div class="path"></div><button type="button" class="endpoint" @click="openNode(n)"><span class="chip" :class="{exit:n.role==='B'}">{{n.role||'A'}}</span><span class="endpoint-name"><b>{{n.region||n.id}}</b><small>{{n.role==='B'?(n.peers?.length?'出口节点 · '+n.peers.length+' 个入口':'出口节点'):(n.peer?'入口节点 → '+n.peer:'入口节点')}}</small></span><span class="ms">{{latency(n)}}</span></button></div></div></div><p v-else class="empty">{{currentMonth?(isAdmin?'接入节点后即可查看探测结果。':'暂无已分配节点，请联系管理员。'):'正在读取节点…'}}</p></div></section>
 <section class="activity"><div class="heading"><div><h2>最近动态</h2><small>节点接入与配置发布</small></div></div><ol class="timeline"><li v-for="e in recent" :key="e.id+e.at+e.text"><time>{{date(e.at)}}</time><b>{{e.region||e.id}}</b><span>{{e.text}}</span></li></ol><p v-if="!recent.length" class="empty">暂无操作记录</p></section>
-<section class="fleet"><div class="heading"><h2>节点状态</h2><button type="button" class="subtle" @click="page='全部节点'">全部节点 →</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="节点状态表"><table><thead><tr><th>节点名称</th><th>角色</th><th>探测地址</th><th>延迟</th><th>心跳状态</th></tr></thead><tbody><tr v-for="n in nodes" :key="n.id"><td data-label="节点名称"><button type="button" class="link" @click="openNode(n)">{{n.region||n.id}}</button><small>{{n.id}}</small></td><td data-label="角色">{{n.role==='B'?'B · 出口':'A · 入口'}}</td><td data-label="探测地址" class="mono">{{n.probe?.address||'—'}}</td><td data-label="延迟">{{latency(n)}}</td><td data-label="心跳状态"><span class="badge" :class="{off:!n.online}">{{n.online?'在线':'离线'}}</span></td></tr></tbody></table></div></section></div>
+<section class="fleet"><div class="heading"><h2>节点状态</h2><button type="button" class="subtle" @click="page='全部节点'">全部节点 →</button></div><div class="table-scroll" tabindex="0" role="region" aria-label="节点状态表"><table><thead><tr><th>节点名称</th><th>角色</th><th>版本</th><th>探测地址</th><th>延迟</th><th>心跳状态</th></tr></thead><tbody><tr v-for="n in nodes" :key="n.id"><td data-label="节点名称"><button type="button" class="link" @click="openNode(n)">{{n.region||n.id}}</button><small>{{n.id}}</small></td><td data-label="角色">{{n.role==='B'?'B · 出口':'A · 入口'}}</td><td data-label="版本" class="mono">{{n.status.version||'—'}}</td><td data-label="探测地址" class="mono">{{n.probe?.address||'—'}}</td><td data-label="延迟">{{latency(n)}}</td><td data-label="心跳状态"><span class="badge" :class="{off:!n.online}">{{n.online?'在线':'离线'}}</span></td></tr></tbody></table></div></section></div>
 <div class="dashboard" v-if="page==='用量账单'"><section><div class="heading"><div><h2>映射月账单</h2><small>北京时间 · 上下行合计 · 1 GiB = 1,073,741,824 字节</small></div><input aria-label="账单月份" type="month" v-model="month" @change="billPage=1;refresh()"></div>
 <search class="rule-toolbar" aria-label="搜索与筛选账单">
 <input type="search" aria-label="搜索账单" placeholder="搜索节点、区域、入口端口、客户名称、目标或备注" v-model="billSearch" @input="billPage=1" autocorrect="off" autocapitalize="none" spellcheck="false">
@@ -53,7 +53,7 @@
 <p class="empty" v-if="!inventory.length">{{nodes.length?'没有匹配的节点':(isAdmin?'暂无节点，可点击「接入节点」登记。':'暂无已分配节点，请联系管理员。')}}</p>
 <div class="inventory"><div class="asset" v-for="n in inventory" :key="n.id">
 <div class="rule-head"><span class="chip" :class="{exit:n.role==='B'}">{{n.role||'A'}}</span><b>{{n.region||n.id}}</b><span class="badge" :class="{off:!n.online}">{{n.online?'在线':'离线'}}</span></div>
-<small>{{n.id}} · {{n.role==='B'?'出口节点':'入口节点'}}</small><dl><dt>公网 IP</dt><dd>{{n.host||'未登记'}}</dd><template v-if="n.role==='B'"><dt>接入入口</dt><dd>{{n.peers?.length?n.peers.join('、'):(n.peer||'暂无')}}</dd></template><template v-else><dt>关联出口</dt><dd>{{n.peer||'未绑定'}}</dd><template v-if="n.connectHost"><dt>连接地址</dt><dd class="mono">{{n.connectHost}}</dd></template></template><dt>探测地址</dt><dd>{{n.probe?.address||'—'}}</dd><dt>中心延迟</dt><dd>{{latency(n)}}</dd><dt>最近联系</dt><dd>{{date(n.status.seen)}}</dd></dl>
+<small>{{n.id}} · {{n.role==='B'?'出口节点':'入口节点'}}{{n.status.version?' · '+n.status.version:''}}</small><dl><dt>公网 IP</dt><dd>{{n.host||'未登记'}}</dd><template v-if="n.role==='B'"><dt>接入入口</dt><dd>{{n.peers?.length?n.peers.join('、'):(n.peer||'暂无')}}</dd></template><template v-else><dt>关联出口</dt><dd>{{n.peer||'未绑定'}}</dd><template v-if="n.connectHost"><dt>连接地址</dt><dd class="mono">{{n.connectHost}}</dd></template></template><dt>探测地址</dt><dd>{{n.probe?.address||'—'}}</dd><dt>中心延迟</dt><dd>{{latency(n)}}</dd><dt>最近联系</dt><dd>{{date(n.status.seen)}}</dd></dl>
 <div class="shared-row" v-if="isAdmin && n.sharedWith?.length"><span>已分配：</span><span class="tag" v-for="u in n.sharedWith" :key="u">{{u}}</span></div>
 <div class="mig-box" :class="{ready:n.migration.ready}" v-if="isAdmin && n.migration">
 <div class="mig-box-head"><b>迁移 → {{n.migration.host}}</b><span class="badge" :class="{off:!n.migration.ready}">{{n.migration.ready?'新机就绪':'等待安装'}}</span></div>
@@ -86,6 +86,48 @@
 <button type="button" class="danger" @click="removeNode(n)" :disabled="busy">删除</button>
 </template>
 </div></div></div></section></div>
+<div class="dashboard access-page" v-if="isAdmin && page==='访问控制'">
+<section>
+<div class="heading"><div><h2>入口访问控制（黑白名单）</h2><small>在入口节点 A 实时拦截高危端口、金融/风险域名或 IP，拦截发生在进入隧道前，不消耗出口专线流量；支持 SOCKS5（含 UDP）、HTTP CONNECT、明文 HTTP、TLS SNI 与直连目标。</small></div></div>
+<div v-if="accessNotice" role="status" class="notice">{{accessNotice}}</div>
+<div v-if="accessError" role="alert" class="error banner">{{accessError}}</div>
+<form @submit.prevent="saveAccess" novalidate>
+<fieldset :disabled="busy" style="border:0;padding:0">
+<div class="access-scope">
+<label>生效范围<select v-model="accessTarget" @change="loadAccessDraft()"><option value="">全局默认策略（作用于所有未单独覆盖的入口节点）</option><option v-for="n in entries" :key="n.id" :value="n.id">单节点覆盖：{{n.region||n.id}} · {{n.id}}{{accessData.nodes?.[n.id]?'（已设独立策略）':'（当前跟随全局）'}}</option></select></label>
+<label>过滤模式<select v-model="accessDraft.mode" :disabled="accessTarget!=='' && accessDraft.inherit"><option value="off">关闭（全部放行）</option><option value="blacklist">黑名单模式（默认放行，拦截黑名单；白名单优先放行）</option><option value="whitelist">白名单模式（默认拦截，仅放行白名单；黑名单仍拦截）</option></select></label>
+</div>
+<label class="check-inline" v-if="accessTarget!==''" style="margin-top:0;margin-bottom:10px"><input type="checkbox" v-model="accessDraft.inherit"> 该节点跟随全局默认策略（取消勾选可为此节点单独配置）</label>
+<div class="preset-bar" v-if="!(accessTarget!=='' && accessDraft.inherit)">
+<small>一键填充高危黑名单模板：</small>
+<button type="button" @click="applyAccessPreset('mail')">＋ 邮件高危端口 (25/465/587…)</button>
+<button type="button" @click="applyAccessPreset('riskPorts')">＋ 高危管理/BT 端口</button>
+<button type="button" @click="applyAccessPreset('finance')">＋ 常见国外金融/支付域名</button>
+<button type="button" @click="applyAccessPreset('privateIP')">＋ 内网/保留 IP (防探测)</button>
+</div>
+<div class="access-grid" v-if="!(accessTarget!=='' && accessDraft.inherit)">
+<label>黑名单端口（逗号或换行分隔，支持范围）<input v-model="accessDraft.blockPortsText" placeholder="例如：25, 465, 587, 135-139, 445" autocorrect="off" autocapitalize="none" spellcheck="false"><span class="field-hint">单个端口或起止范围，如 25 或 6881-6889</span></label>
+<label>白名单端口（优先放行，逗号或换行分隔）<input v-model="accessDraft.allowPortsText" placeholder="选填，例如：443, 80" autocorrect="off" autocapitalize="none" spellcheck="false"><span class="field-hint">黑名单模式下命中白名单直接放行</span></label>
+<label>黑名单域名 / IP / CIDR（每行一条）<textarea v-model="accessDraft.blockHostsText" placeholder="paypal.com&#10;*.bank.com&#10;*crypto*&#10;10.0.0.0/8&#10;smtp.gmail.com:587" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea><span class="field-hint">支持域名（自动含子域名）、*.后缀、*关键词*、IP、CIDR、host:port</span></label>
+<label>白名单域名 / IP / CIDR（每行一条）<textarea v-model="accessDraft.allowHostsText" placeholder="选填，每行一条&#10;例如：allowed.example.com" autocorrect="off" autocapitalize="none" spellcheck="false"></textarea><span class="field-hint">黑名单模式下优先放行；白名单模式下仅放行所列目标</span></label>
+</div>
+<div class="actions"><button type="submit" class="primary">保存并下发策略</button><button type="button" @click="loadAccessDraft()">重置修改</button></div>
+</fieldset>
+</form>
+</section>
+<section>
+<div class="heading"><div><h2>入口节点同步状态</h2><small>客户端需升级至 v1.6.0+ 后自动热同步黑白名单（15 秒内生效，无需重启）</small></div></div>
+<div class="table-scroll" tabindex="0" role="region" aria-label="访问控制同步状态表" v-if="entries.length">
+<table><thead><tr><th>入口节点 A</th><th>策略来源</th><th>节点版本</th><th>生效状态</th></tr></thead><tbody>
+<tr v-for="n in entries" :key="n.id">
+<td data-label="入口节点 A"><b>{{n.region||n.id}}</b> <small class="mono">{{n.id}}</small></td>
+<td data-label="策略来源"><span class="tag">{{n.accessOverride?'独立策略':'全局默认'}}</span></td>
+<td data-label="节点版本" class="mono">{{n.status.version||'旧版 (<v1.6.0)'}}</td>
+<td data-label="生效状态"><span class="badge" :class="{off:!n.online||!n.status.accessPolicy||n.status.accessApplied!==n.accessVersion}">{{!n.online?'离线':(!n.status.accessPolicy?'需先 stest update':(n.status.accessApplied===n.accessVersion?'已生效':'等待同步'))}}</span></td>
+</tr></tbody></table></div>
+<p v-else class="empty">暂无入口节点。</p>
+</section>
+</div>
 <div class="dashboard users-page" v-if="isAdmin && page==='用户管理'"><section>
 <div class="heading"><div><h2>客户账号与节点分配</h2><small>给客户开通独立登录账号，客户仅可见并管理所分配的节点对；总控仍可查看与管理全部节点</small></div><button type="button" class="primary" :disabled="busy" @click="openUserModal()">＋ 新建用户</button></div>
 <search class="rule-toolbar" aria-label="搜索客户账号" v-if="users.length">
@@ -317,7 +359,11 @@ async function api(path, data) {
 }
 Vue.createApp({
   data:()=>({
-    me:{username:'',role:'',note:''},
+    me:{username:'',role:'',note:'',version:''},
+    accessData:{global:{mode:'off'},globalVersion:'',nodes:{},nodeVersions:{}},
+    accessTarget:'',
+    accessDraft:{inherit:false,mode:'off',blockPortsText:'',allowPortsText:'',blockHostsText:'',allowHostsText:''},
+    accessNotice:'',accessError:'',accessLoaded:false,
     users:[],userSearch:'',userPage:1,userPageSize:20,userNotice:'',userError:'',
     userForm:{editing:false,username:'',password:'',note:'',nodes:[],disabled:false},
     page:'网络总览',
@@ -409,7 +455,7 @@ Vue.createApp({
     userRangeStart(){return this.filteredUsers.length?(this.safeUserPage-1)*this.userPageSize+1:0},
     userRangeEnd(){return Math.min(this.safeUserPage*this.userPageSize,this.filteredUsers.length)},
     isAdmin(){return this.me.role==='admin'},
-    tabs(){return this.isAdmin?['网络总览','转发规则','全部节点','用量账单','用户管理']:['网络总览','转发规则','全部节点','用量账单']},
+    tabs(){return this.isAdmin?['网络总览','转发规则','全部节点','用量账单','访问控制','用户管理']:['网络总览','转发规则','全部节点','用量账单']},
     avatarChar(){return (this.me.username||'C').slice(0,1).toUpperCase()},
     installedExits(){return this.nodes.filter(n=>n.role==='B'&&n.host&&!n.pendingInstall)},
     attachTargetExit(){return this.installedExits.find(n=>n.id===this.attachForm.server)||null},
@@ -889,20 +935,98 @@ Vue.createApp({
     },
     discard(){if(!this.dirty||confirm('放弃未发布的修改？')){this.error='';this.publishNotice='';this.load()}},
     select(n){if(!n||n.role==='B'||this.busy||this.id===n.id || (this.dirty&&!confirm('放弃未发布的修改？')))return;this.id=n.id;this.ruleSearch='';this.rulePage=1;this.publishNotice='';this.load()},
+    parseListInput(text){
+      return String(text||'').split(/[\r\n,;，；]+/).map(s=>s.trim()).filter(s=>s && !s.startsWith('#'));
+    },
+    parseHostInput(text){
+      return String(text||'').split(/[\r\n]+/).map(s=>s.trim()).filter(s=>s && !s.startsWith('#'));
+    },
+    loadAccessDraft(){
+      this.accessError='';
+      const t=this.accessTarget;
+      const hasOv=!!(t && this.accessData.nodes && this.accessData.nodes[t]);
+      const src=t ? (hasOv ? this.accessData.nodes[t] : this.accessData.global) : this.accessData.global;
+      const p=src||{mode:'off'};
+      this.accessDraft={
+        inherit: t!=='' && !hasOv,
+        mode: p.mode || 'off',
+        blockPortsText: (p.blockPorts||[]).join(', '),
+        allowPortsText: (p.allowPorts||[]).join(', '),
+        blockHostsText: (p.blockHosts||[]).join('\n'),
+        allowHostsText: (p.allowHosts||[]).join('\n')
+      };
+    },
+    applyAccessPreset(kind){
+      const mergeCSV=(cur,items)=>{
+        const set=new Set(this.parseListInput(cur));
+        for(const x of items)set.add(x);
+        return [...set].join(', ');
+      };
+      const mergeLines=(cur,items)=>{
+        const set=new Set(this.parseHostInput(cur));
+        for(const x of items)set.add(x);
+        return [...set].join('\n');
+      };
+      if(this.accessDraft.mode==='off')this.accessDraft.mode='blacklist';
+      if(kind==='mail'){
+        this.accessDraft.blockPortsText=mergeCSV(this.accessDraft.blockPortsText,['25','465','587','110','143','993','995']);
+      }else if(kind==='riskPorts'){
+        this.accessDraft.blockPortsText=mergeCSV(this.accessDraft.blockPortsText,['22','23','135-139','445','3389','6881-6889']);
+      }else if(kind==='finance'){
+        this.accessDraft.blockHostsText=mergeLines(this.accessDraft.blockHostsText,[
+          'paypal.com','stripe.com','wise.com','revolut.com','payoneer.com',
+          'chase.com','bankofamerica.com','wellsfargo.com','citibank.com','citi.com',
+          'americanexpress.com','capitalone.com','usbank.com','hsbc.com','barclays.co.uk',
+          'lloydsbank.com','standardchartered.com','dbs.com','ocbc.com','uobgroup.com',
+          'coinbase.com','binance.com','kraken.com','okx.com','bybit.com'
+        ]);
+      }else if(kind==='privateIP'){
+        this.accessDraft.blockHostsText=mergeLines(this.accessDraft.blockHostsText,[
+          '127.0.0.0/8','10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','169.254.0.0/16','::1','fc00::/7','fe80::/10'
+        ]);
+      }
+      this.accessNotice='已将模板条目加入草稿，可自由增删后点击「保存并下发策略」。';
+    },
+    async saveAccess(){
+      this.busy=true;this.accessError='';this.accessNotice='';
+      try{
+        const payload={
+          nodeId: this.accessTarget,
+          inherit: this.accessTarget!=='' && this.accessDraft.inherit,
+          policy: {
+            mode: this.accessDraft.mode,
+            blockPorts: this.parseListInput(this.accessDraft.blockPortsText),
+            allowPorts: this.parseListInput(this.accessDraft.allowPortsText),
+            blockHosts: this.parseHostInput(this.accessDraft.blockHostsText),
+            allowHosts: this.parseHostInput(this.accessDraft.allowHostsText)
+          }
+        };
+        this.accessData=await api('/api/access',payload);
+        this.loadAccessDraft();
+        this.accessNotice=(this.accessTarget?'已保存节点 '+this.accessTarget+' 的访问控制策略':'已保存全局访问控制策略')+'，在线入口将在 15 秒内热同步生效。';
+        await this.refresh();
+      }catch(e){this.accessError=e.message}finally{this.busy=false}
+    },
     async refresh(){
       const seq=++this.sequence;
       try{
         const me=this.me.role?this.me:await api('/api/me');
         if(seq!==this.sequence)return;
         this.me=me;
-        if(me.role!=='admin'&&this.page==='用户管理')this.page='网络总览';
+        if(me.role!=='admin'&&(this.page==='用户管理'||this.page==='访问控制'))this.page='网络总览';
         const reqs=[api('/api/nodes'),api('/api/billing?month='+encodeURIComponent(this.month))];
-        if(me.role==='admin')reqs.push(api('/api/users'));
-        const [nodes,bill,users]=await Promise.all(reqs);
+        if(me.role==='admin'){reqs.push(api('/api/users'));reqs.push(api('/api/access'))}
+        const [nodes,bill,users,access]=await Promise.all(reqs);
         if(seq!==this.sequence)return;
         this.pollError='';
         this.bills=bill.rows;this.month=bill.month;this.currentMonth=bill.current;this.nodes=nodes;
-        if(me.role==='admin')this.users=users||[];
+        if(me.role==='admin'){
+          this.users=users||[];
+          if(access){
+            this.accessData=access;
+            if(!this.accessLoaded){this.accessLoaded=true;this.loadAccessDraft()}
+          }
+        }
         this.now=Date.now();
         if(!this.node){this.id=this.entries[0]?.id||'';this.ruleSearch='';this.rulePage=1;this.load()}
         if(!this.dirty&&this.node?.desired?.version!==this.base)this.load()

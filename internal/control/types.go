@@ -58,6 +58,8 @@ type Heartbeat struct {
 	B               string `json:"b"`
 	UpstreamApplied string `json:"upstreamApplied,omitempty"`
 	UpstreamError   string `json:"upstreamError,omitempty"`
+	AccessApplied   string `json:"accessApplied,omitempty"`
+	AccessError     string `json:"accessError,omitempty"`
 	Initial         *Plan  `json:"initial,omitempty"`
 	Exhausted       []int  `json:"exhausted,omitempty"`
 }

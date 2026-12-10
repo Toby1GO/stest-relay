@@ -10,8 +10,15 @@ import (
 	"time"
 )
 
+//go:embed VERSION
+var versionText string
+
 //go:embed node.sh payload/*
 var files embed.FS
+
+func Version() string {
+	return strings.TrimSpace(versionText)
+}
 
 func Ready() bool {
 	for _, name := range []string{"SHA256SUMS", "stest-node-linux-amd64", "stest-node-linux-arm64", "manifest.json", "manifest.sig", "stest"} {

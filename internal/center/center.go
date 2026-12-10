@@ -65,12 +65,15 @@ type observed struct {
 	PortPolicy     bool      `json:"portPolicy"`
 	TrafficPolicy  bool      `json:"trafficPolicy"`
 	UpstreamPolicy bool      `json:"upstreamPolicy"`
+	AccessPolicy   bool      `json:"accessPolicy"`
 	ExitSync       bool      `json:"exitSync"`
 	Port           int       `json:"port,omitempty"`
+	Version        string    `json:"version,omitempty"`
 }
 type center struct {
 	bootstrapURL, pin, centerPEM string
 	book                         book
+	access                       accessStore
 	probes                       map[string]probe
 	mu                           sync.Mutex
 	nodes                        map[string]managedNode
@@ -316,6 +319,16 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonOut(w, struct{}{})
+	case r.URL.Path == "/api/access" && r.Method == "GET":
+		if !requireAdmin() {
+			return
+		}
+		c.getAccess(w, r)
+	case r.URL.Path == "/api/access" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.saveAccess(w, r)
 	case r.URL.Path == "/api/billing" && r.Method == "GET":
 		c.billing(w, r, c.auth.allowedNodes(sess))
 	case r.URL.Path == "/api/rate" && r.Method == "POST":
@@ -346,6 +359,8 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			SharedWith     []string       `json:"sharedWith,omitempty"`
 			PendingInstall bool           `json:"pendingInstall"`
 			Migration      *migrationView `json:"migration,omitempty"`
+			AccessVersion  string         `json:"accessVersion,omitempty"`
+			AccessOverride bool           `json:"accessOverride,omitempty"`
 			Probe          probe          `json:"probe"`
 			managedNode
 			Generation string   `json:"generation"`
@@ -436,8 +451,15 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			n.RetireSecret = ""
 			n.RetireUntil = time.Time{}
 			n.RetireIncarn = 0
+			accessVer := ""
+			accessOverride := false
+			if sess.Admin && n.Role != "B" {
+				eff := c.effectiveAccessLocked(n.ID)
+				accessVer = eff.Version
+				_, accessOverride = c.access.Nodes[n.ID]
+			}
 			s := c.live[n.ID]
-			rows = append(rows, row{Usage: usage[n.ID], PortUsage: portUsage[n.ID], Host: host, ConnectHost: connectHost, Peer: peer, Peers: peers, SharedWith: owners[n.ID], PendingInstall: pending, Migration: migView, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
+			rows = append(rows, row{Usage: usage[n.ID], PortUsage: portUsage[n.ID], Host: host, ConnectHost: connectHost, Peer: peer, Peers: peers, SharedWith: owners[n.ID], PendingInstall: pending, Migration: migView, AccessVersion: accessVer, AccessOverride: accessOverride, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 		jsonOut(w, rows)
@@ -512,6 +534,10 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		delete(c.live, in.ID)
 		delete(c.liveStaged, in.ID)
 		delete(c.probes, in.ID)
+		if _, hasOv := c.access.Nodes[in.ID]; hasOv {
+			delete(c.access.Nodes, in.ID)
+			_ = control.SaveJSON(c.path+".access", c.access)
+		}
 		_ = c.auth.removeNode(in.ID)
 		jsonOut(w, struct{}{})
 	case r.URL.Path == "/api/publish" && r.Method == "POST":
@@ -592,7 +618,7 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, e.Error(), 400)
 		return
 	}
-	if len(h.Error) > 2048 || len(h.B) > 512 || len(h.Exhausted) > 2048 || len(h.UpstreamError) > 2048 {
+	if len(h.Error) > 2048 || len(h.B) > 512 || len(h.Exhausted) > 2048 || len(h.UpstreamError) > 2048 || len(h.AccessError) > 2048 {
 		http.Error(w, "状态过长", 400)
 		return
 	}
@@ -600,6 +626,7 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 	month := control.Month(now)
 	portUsage := c.nodePortUsageLocked(n.ID, month)
 	policyVer, _ := strconv.Atoi(r.Header.Get("X-Port-Policy"))
+	nodeVer := sanitizeNodeVersion(r.Header.Get("X-Node-Version"))
 	if isStaged {
 		mig := *n.Migration
 		if !mig.Ready || mig.TicketHash != "" {
@@ -622,12 +649,20 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 			PortPolicy:     policyVer >= 1,
 			TrafficPolicy:  policyVer >= 2,
 			UpstreamPolicy: policyVer >= 3,
+			AccessPolicy:   policyVer >= 4,
+			Version:        nodeVer,
 		}
 		resp := map[string]any{}
 		if policyVer >= 2 {
 			resp["month"] = month
 			if len(portUsage) > 0 {
 				resp["usage"] = portUsage
+			}
+		}
+		if policyVer >= 4 {
+			eff := c.effectiveAccessLocked(n.ID)
+			if eff.Version != h.AccessApplied {
+				resp["access"] = eff
 			}
 		}
 		if n.Desired != nil {
@@ -710,6 +745,8 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		PortPolicy:     policyVer >= 1,
 		TrafficPolicy:  policyVer >= 2,
 		UpstreamPolicy: policyVer >= 3,
+		AccessPolicy:   policyVer >= 4,
+		Version:        nodeVer,
 	}
 	resp := map[string]any{}
 	if policyVer >= 2 {
@@ -720,6 +757,12 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	if policyVer >= 3 && n.Upstream != nil && n.Upstream.Version != h.UpstreamApplied {
 		resp["upstream"] = n.Upstream
+	}
+	if policyVer >= 4 {
+		eff := c.effectiveAccessLocked(n.ID)
+		if eff.Version != h.AccessApplied {
+			resp["access"] = eff
+		}
 	}
 	if needsPolicy(n.Desired.Plan) && !c.live[n.ID].PortPolicy {
 		// Old agents ignore policy fields. Send only unrestricted rules, and
@@ -795,11 +838,15 @@ func New(path, password string) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	access, err := loadAccess(path + ".access")
+	if err != nil {
+		return nil, err
+	}
 	auth, e := openSessions(path+".admin", password)
 	if e != nil {
 		return nil, e
 	}
-	c := &center{book: ledger, probes: map[string]probe{}, path: path, auth: auth, nodes: map[string]managedNode{}, live: map[string]observed{}, liveStaged: map[string]observed{}}
+	c := &center{book: ledger, access: access, probes: map[string]probe{}, path: path, auth: auth, nodes: map[string]managedNode{}, live: map[string]observed{}, liveStaged: map[string]observed{}}
 	b, e := os.ReadFile(path)
 	if e == nil {
 		if e = json.Unmarshal(b, &c.nodes); e != nil {

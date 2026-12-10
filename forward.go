@@ -53,6 +53,14 @@ func (c *client) forward(local net.Conn, m fixedTarget, guard *portGuard) {
 		kind, rawKind = meteredSocks, meteredConnect
 	}
 	if c.cfg.yes("client.forward-udp."+m.port, false) {
+		if c.hasAccessPolicy() {
+			lh, lpStr, _ := net.SplitHostPort(m.addr)
+			lp, _ := strconv.Atoi(lpStr)
+			if !c.landingAllowed(lh, lp) {
+				log.Printf("access blocked port %s -> %s (landing)", m.port, m.addr)
+				return
+			}
+		}
 		peer, e := c.openTunnel(kind, addr)
 		if e != nil {
 			log.Printf("fixed SOCKS5 port %s: %v", m.port, e)
@@ -60,6 +68,10 @@ func (c *client) forward(local net.Conn, m fixedTarget, guard *portGuard) {
 		}
 		defer peer.Close()
 		socksBridge(local, peer, c, nil, guard)
+		return
+	}
+	if c.hasAccessPolicy() {
+		c.forwardFiltered(local, m, rawKind, addr, guard)
 		return
 	}
 	peer, e := c.openTunnel(rawKind, addr)

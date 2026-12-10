@@ -21,15 +21,40 @@ import (
 type agentCache struct {
 	ID, Center string
 	Revision   revision
-	Upstream   *mgmt.Upstream `json:"upstream,omitempty"`
+	Upstream   *mgmt.Upstream       `json:"upstream,omitempty"`
+	Access     *mgmt.AccessRevision `json:"access,omitempty"`
 }
 type nodeAgent struct {
 	id, endpoint, token, path string
 	http                      *http.Client
 	current                   revision
 	upstream                  *mgmt.Upstream
+	access                    *mgmt.AccessRevision
 	h                         heartbeat
 	f                         *liveForwards
+}
+
+func (a *nodeAgent) applyAccess(ar *mgmt.AccessRevision, persist bool) error {
+	if ar == nil || ar.Version == "" {
+		return errors.New("访问控制配置不完整")
+	}
+	matcher, err := ar.Policy.Compile()
+	if err != nil {
+		return err
+	}
+	copied := &mgmt.AccessRevision{Version: ar.Version, Policy: ar.Policy.Normalize()}
+	if persist {
+		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, a.upstream, copied}); err != nil {
+			return err
+		}
+	}
+	if a.f != nil {
+		a.f.setAccess(matcher)
+	}
+	a.access = copied
+	a.h.AccessApplied = copied.Version
+	a.h.AccessError = ""
+	return nil
 }
 
 func (a *nodeAgent) applyUpstream(u *mgmt.Upstream, persist bool) error {
@@ -56,7 +81,7 @@ func (a *nodeAgent) applyUpstream(u *mgmt.Upstream, persist bool) error {
 	copied.Host = host
 	copied.Port = port
 	if persist {
-		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, &copied}); err != nil {
+		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, &copied, a.access}); err != nil {
 			return err
 		}
 	}
@@ -107,6 +132,11 @@ func newAgent(cfg config, f *liveForwards, initial plan) (*nodeAgent, error) {
 				return nil, ue
 			}
 		}
+		if cache.Access != nil {
+			if ae := a.applyAccess(cache.Access, false); ae != nil {
+				return nil, ae
+			}
+		}
 	} else if !os.IsNotExist(e) {
 		return nil, e
 	}
@@ -130,7 +160,8 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		}
 		req.Header.Set("Authorization", "Bearer "+a.token)
 		req.Header.Set("X-Node-ID", a.id)
-		req.Header.Set("X-Port-Policy", "3")
+		req.Header.Set("X-Port-Policy", "4")
+		req.Header.Set("X-Node-Version", appVersion)
 		req.Header.Set("Content-Type", "application/json")
 		res, e := a.http.Do(req)
 		if e != nil {
@@ -147,11 +178,12 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 				restricted.Version = "revoked"
 				restricted.Plan.Rules = nil
 				a.f.revoke()
-				if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, restricted, nil}); err != nil {
+				if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, restricted, nil, nil}); err != nil {
 					return err
 				}
 				a.current = restricted
 				a.upstream = nil
+				a.access = nil
 				a.h.Applied = restricted.Version
 			}
 			return fmt.Errorf("中心 HTTP %d: %.200s", res.StatusCode, body)
@@ -159,9 +191,10 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		var reply struct {
 			Bootstrap bool
 			Desired   *revision
-			Upstream  *mgmt.Upstream `json:"upstream"`
-			Month     string         `json:"month"`
-			Usage     map[int]int64  `json:"usage"`
+			Upstream  *mgmt.Upstream       `json:"upstream"`
+			Access    *mgmt.AccessRevision `json:"access"`
+			Month     string               `json:"month"`
+			Usage     map[int]int64        `json:"usage"`
 		}
 		if e = json.Unmarshal(body, &reply); e != nil {
 			return e
@@ -169,14 +202,24 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		if a.f != nil && (reply.Month != "" || len(reply.Usage) > 0) {
 			a.f.syncUsage(reply.Month, reply.Usage)
 		}
-		upstreamChanged := false
+		sideChanged := false
 		if reply.Upstream != nil && reply.Upstream.Version != a.h.UpstreamApplied {
 			if !(i > 0 && a.h.UpstreamError != "") {
 				if ue := a.applyUpstream(reply.Upstream, true); ue != nil {
 					a.h.UpstreamError = ue.Error()
 					log.Printf("center upstream apply: %v", ue)
 				} else {
-					upstreamChanged = true
+					sideChanged = true
+				}
+			}
+		}
+		if reply.Access != nil && reply.Access.Version != a.h.AccessApplied {
+			if !(i > 0 && a.h.AccessError != "") {
+				if ae := a.applyAccess(reply.Access, true); ae != nil {
+					a.h.AccessError = ae.Error()
+					log.Printf("center access apply: %v", ae)
+				} else {
+					sideChanged = true
 				}
 			}
 		}
@@ -187,7 +230,7 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		}
 		v := reply.Desired
 		if v == nil {
-			if upstreamChanged {
+			if sideChanged {
 				continue
 			}
 			if a.f != nil && a.f.usage != nil {
@@ -195,11 +238,11 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 			}
 			return nil
 		}
-		if i > 0 && a.h.Tried == v.Version && a.h.Error != "" && !upstreamChanged {
+		if i > 0 && a.h.Tried == v.Version && a.h.Error != "" && !sideChanged {
 			return nil
 		}
 		a.h.Tried = v.Version
-		e = a.f.apply(v.Plan, func() error { return mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, *v, a.upstream}) })
+		e = a.f.apply(v.Plan, func() error { return mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, *v, a.upstream, a.access}) })
 		if e != nil {
 			a.h.Error = e.Error()
 			log.Printf("center apply: %v", e)

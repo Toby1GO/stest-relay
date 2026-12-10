@@ -340,3 +340,20 @@ dialog::backdrop {overflow:hidden;overscroll-behavior:contain}
 .multi-group {margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:#fff}
 .multi-group-children {margin:6px 0 0 22px;display:grid;gap:5px}
 .multi-group-children .pair-option {margin:0;padding:6px 8px}
+.ver-pill {display:inline-flex;align-items:center;padding:2px 7px;border-radius:99px;background:#e6f1fe;color:#005bc4;font:600 11px/1.3 var(--mono);letter-spacing:0}
+.topline-right {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.nav-5 {border-radius:50%}
+.nav-5::after {inset:3px 4px;border:0;border-bottom:2px solid currentColor;border-radius:50%}
+.nav-4 {border-radius:4px}
+.nav-4::after {inset:3px;border:1px solid currentColor;border-radius:2px}
+.access-page {display:grid;gap:16px}
+.access-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:14px 0}
+.access-grid textarea {font:13px/1.5 var(--mono);width:100%;min-height:140px;resize:vertical;margin-top:5px;padding:9px;border:1px solid var(--line);border-radius:10px;background:#fff;color:inherit}
+.preset-bar {display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0;padding:10px 12px;border-radius:10px;background:#f5f8ff;border:1px solid #d9e6fb}
+.preset-bar small {color:var(--muted);margin-right:4px}
+.preset-bar button {padding:5px 10px;font-size:12px}
+.access-scope {display:flex;flex-wrap:wrap;gap:12px;align-items:end;margin-bottom:12px}
+.access-scope label {flex:1 1 240px}
+@media(max-width:720px){
+  .access-grid {grid-template-columns:minmax(0,1fr)}
+}

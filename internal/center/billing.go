@@ -142,12 +142,13 @@ func (c *center) exitReport(w http.ResponseWriter, r *http.Request) {
 		c.book = next
 	}
 	exitSync := r.Header.Get("X-Exit-Sync") == "1"
+	nodeVer := sanitizeNodeVersion(r.Header.Get("X-Node-Version"))
 	if isRetiring {
 		jsonOut(w, struct{}{})
 		return
 	}
 	if isStaged {
-		c.liveStaged[n.ID] = observed{Seen: now, ExitSync: exitSync, Port: report.Port}
+		c.liveStaged[n.ID] = observed{Seen: now, ExitSync: exitSync, Port: report.Port, Version: nodeVer}
 		if n.Migration.Certificate != "" && exitSync && (!n.Migration.Ready || n.Migration.TicketHash != "") {
 			mig := *n.Migration
 			mig.Ready = true
@@ -175,7 +176,7 @@ func (c *center) exitReport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c.live[n.ID] = observed{Seen: now, ExitSync: exitSync, Port: report.Port}
+	c.live[n.ID] = observed{Seen: now, ExitSync: exitSync, Port: report.Port, Version: nodeVer}
 	c.scheduleProbe(n, r, report.Port)
 	if exitSync {
 		jsonOut(w, c.buildExitSyncLocked(n.ID, false))

@@ -269,6 +269,7 @@ func (m *exitMeter) report(ctx context.Context, c config, httpClient *http.Clien
 	req.Header.Set("Authorization", "Bearer "+c.v("center.node-token", ""))
 	req.Header.Set("X-Node-ID", c.v("center.node-id", ""))
 	req.Header.Set("X-Exit-Sync", "1")
+	req.Header.Set("X-Node-Version", appVersion)
 	req.Header.Set("Content-Type", "application/json")
 	res, e := httpClient.Do(req)
 	if e != nil {

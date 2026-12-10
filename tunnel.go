@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	mgmt "stest-relay/internal/control"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,16 +22,42 @@ func validTarget(addr string) bool {
 }
 
 type client struct {
-	cfg   config
-	tls   *tls.Config
-	rules rules
+	cfg    config
+	tls    *tls.Config
+	rules  rules
+	access *atomic.Pointer[mgmt.AccessMatcher]
+}
+
+func (c *client) accessMatcher() *mgmt.AccessMatcher {
+	if c == nil || c.access == nil {
+		return nil
+	}
+	return c.access.Load()
+}
+
+func (c *client) hasAccessPolicy() bool {
+	m := c.accessMatcher()
+	return m != nil && m.Active()
+}
+
+func (c *client) accessAllowed(host string, port int) bool {
+	m := c.accessMatcher()
+	return m == nil || m.Allow(host, port)
+}
+
+func (c *client) landingAllowed(host string, port int) bool {
+	m := c.accessMatcher()
+	return m == nil || m.AllowLanding(host, port)
 }
 
 func (c *client) dial(addr string) (net.Conn, error) {
 	if !validTarget(addr) {
 		return nil, errors.New("invalid destination")
 	}
-	h, _, _ := net.SplitHostPort(addr)
+	h, pStr, _ := net.SplitHostPort(addr)
+	if p, pe := strconv.Atoi(pStr); pe == nil && !c.accessAllowed(h, p) {
+		return nil, errBlocked
+	}
 	switch c.rules.route(h) {
 	case "block":
 		return nil, errBlocked

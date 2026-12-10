@@ -164,12 +164,16 @@ func socksBridge(pc, node net.Conn, front *client, count func(bool, int), guard 
 	if !negotiateSOCKS(pc, node) {
 		return
 	}
-	req, _, sourcePort, e := socksMessage(pc)
+	req, targetHost, sourcePort, e := socksMessage(pc)
 	if e != nil {
 		return
 	}
 	fail := func(code byte) { pc.Write(socksEndpoint(code, net.IPv4zero, 0)) }
 	if req[1] == 1 {
+		if front != nil && !front.accessAllowed(targetHost, sourcePort) {
+			fail(2)
+			return
+		}
 		if _, e = node.Write(req); e != nil {
 			return
 		}
@@ -260,7 +264,7 @@ func socksBridge(pc, node net.Conn, front *client, count func(bool, int), guard 
 	}
 	pc.SetDeadline(time.Time{})
 	node.SetDeadline(time.Time{})
-	pumpAssociation(ctrl, tun, sock, dest, expected, sourcePort, count, guard)
+	pumpAssociation(ctrl, tun, sock, dest, expected, sourcePort, front, count, guard)
 }
 
 func validPacket(p []byte) bool {
@@ -280,7 +284,7 @@ func validPacket(p []byte) bool {
 
 // Each TCP association owns its own UDP socket on both A and B. The first
 // valid datagram pins the client's source port if it wasn't specified.
-func pumpAssociation(ctrl, tun net.Conn, sock *net.UDPConn, dest *net.UDPAddr, expected net.IP, sourcePort int, count func(bool, int), guard *portGuard) {
+func pumpAssociation(ctrl, tun net.Conn, sock *net.UDPConn, dest *net.UDPAddr, expected net.IP, sourcePort int, front *client, count func(bool, int), guard *portGuard) {
 	var mu sync.Mutex
 	var workers sync.WaitGroup
 	done := make(chan struct{}, 3)
@@ -305,6 +309,11 @@ func pumpAssociation(ctrl, tun net.Conn, sock *net.UDPConn, dest *net.UDPAddr, e
 			mu.Unlock()
 			if !ok {
 				continue
+			}
+			if front != nil && front.hasAccessPolicy() {
+				if uh, up, parsed := parseUDPPacketTarget(buf[:n]); parsed && !front.accessAllowed(uh, up) {
+					continue
+				}
 			}
 			if guard != nil {
 				if guard.exceeded() || guard.waitUp(n, assocStop) != nil {

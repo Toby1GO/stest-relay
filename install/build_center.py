@@ -49,8 +49,12 @@ def manifest(directory, scope, names):
                     "-out", str(directory / "manifest.sig"), str(data)], check=True, env=sign_env)
 
 
-def build(target, arch, pkg):
-    subprocess.run(["go", "build", "-buildvcs=false", "-trimpath", "-o", str(target), pkg],
+def build(target, arch, pkg, ldflags=None):
+    cmd = ["go", "build", "-buildvcs=false", "-trimpath"]
+    if ldflags:
+        cmd.extend(["-ldflags", ldflags])
+    cmd.extend(["-o", str(target), pkg])
+    subprocess.run(cmd,
                    cwd=root, check=True,
                    env=dict(os.environ, GOOS="linux", GOARCH=arch, CGO_ENABLED="0"))
 
@@ -61,7 +65,7 @@ for stale in payload.glob("socks5-go-linux-*"):
 checks = []
 for arch in ("amd64", "arm64"):
     name = "stest-node-linux-" + arch
-    build(payload / name, arch, ".")
+    build(payload / name, arch, ".", f"-X main.appVersion={tag}")
     checks.append(hashlib.sha256((payload / name).read_bytes()).hexdigest() + "  " + name)
 (payload / "SHA256SUMS").write_bytes(("\n".join(checks) + "\n").encode())
 manifest(payload, "node", ["stest", "stest-node-linux-amd64", "stest-node-linux-arm64"])

@@ -17,6 +17,8 @@ import (
 	"time"
 )
 
+var appVersion = "v1.6.0"
+
 // group tracks both accepted and hijacked sockets so graceful shutdown can finish active relays.
 type group struct {
 	sync.WaitGroup
