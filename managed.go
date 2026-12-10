@@ -63,6 +63,11 @@ type binding struct {
 	stopOnce sync.Once
 	guard    *portGuard
 }
+type exitTarget struct {
+	host, port, token string
+	tls               *tls.Config
+}
+
 type liveForwards struct {
 	mu         sync.Mutex
 	active     map[int]*binding
@@ -70,6 +75,7 @@ type liveForwards struct {
 	acceptors  sync.WaitGroup
 	g          *group
 	base       *client
+	exits      map[string]exitTarget
 	access     atomic.Pointer[mgmt.AccessMatcher]
 	onError    func(error)
 	usage      *usageStore
@@ -80,6 +86,73 @@ type liveForwards struct {
 
 func (f *liveForwards) setAccess(m *mgmt.AccessMatcher) {
 	f.access.Store(m)
+}
+
+func (f *liveForwards) clientForExitLocked(planCfg config, exitID string) (*client, error) {
+	if exitID == "" {
+		return &client{cfg: planCfg, tls: f.base.tls, access: &f.access}, nil
+	}
+	ex, ok := f.exits[exitID]
+	if !ok {
+		return nil, fmt.Errorf("出口 %s 尚未同步就绪", exitID)
+	}
+	cfg := maps.Clone(planCfg)
+	cfg["server.host"] = ex.host
+	cfg["server.port"] = ex.port
+	cfg["client.auth.token"] = ex.token
+	return &client{cfg: cfg, tls: ex.tls, access: &f.access}, nil
+}
+
+func (f *liveForwards) rebindHandlersLocked() error {
+	if f.lastPlan == nil || f.closed {
+		return nil
+	}
+	planCfg, e := planConfig(*f.lastPlan, f.base.cfg)
+	if e != nil {
+		return e
+	}
+	for _, r := range f.lastPlan.Rules {
+		b := f.active[r.Port]
+		if b == nil {
+			continue
+		}
+		next, err := f.clientForExitLocked(planCfg, r.Exit)
+		if err != nil {
+			continue
+		}
+		guard := b.guard
+		m := fixedTarget{strconv.Itoa(r.Port), strings.TrimSpace(r.Target)}
+		b.handle = func(c net.Conn) { next.forward(c, m, guard) }
+	}
+	return nil
+}
+
+func (f *liveForwards) setExits(routes []mgmt.ExitRoute) error {
+	nextMap := make(map[string]exitTarget, len(routes))
+	for _, rt := range routes {
+		id := strings.TrimSpace(rt.ID)
+		host := strings.TrimSpace(rt.Host)
+		port := strings.TrimSpace(rt.Port)
+		if port == "" {
+			port = "8001"
+		}
+		if !mgmt.NodeID.MatchString(id) || host == "" || rt.Token == "" || strings.TrimSpace(rt.Certificate) == "" {
+			return fmt.Errorf("附加出口 %q 配置不完整", id)
+		}
+		n, pe := strconv.Atoi(port)
+		if pe != nil || n < 1 || n > 65535 {
+			return fmt.Errorf("附加出口 %q 端口无效", id)
+		}
+		tlsCfg, err := clientTLSFromPEM(host, []byte(rt.Certificate))
+		if err != nil {
+			return fmt.Errorf("附加出口 %q 证书无效: %w", id, err)
+		}
+		nextMap[id] = exitTarget{host: host, port: port, token: rt.Token, tls: tlsCfg}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.exits = nextMap
+	return f.rebindHandlersLocked()
 }
 
 func (f *liveForwards) ensureUsageLocked() *usageStore {
@@ -116,23 +189,7 @@ func (f *liveForwards) setUpstream(host, port, token string, tlsCfg *tls.Config)
 		nextCfg["client.auth.token"] = token
 	}
 	f.base = &client{cfg: nextCfg, tls: tlsCfg, access: &f.access}
-	if f.lastPlan != nil && !f.closed {
-		planCfg, e := planConfig(*f.lastPlan, f.base.cfg)
-		if e != nil {
-			return e
-		}
-		next := &client{cfg: planCfg, tls: tlsCfg, access: &f.access}
-		for _, r := range f.lastPlan.Rules {
-			b := f.active[r.Port]
-			if b == nil {
-				continue
-			}
-			guard := b.guard
-			m := fixedTarget{strconv.Itoa(r.Port), strings.TrimSpace(r.Target)}
-			b.handle = func(c net.Conn) { next.forward(c, m, guard) }
-		}
-	}
-	return nil
+	return f.rebindHandlersLocked()
 }
 
 func (f *liveForwards) applyLocked(p plan, persist func() error) error {
@@ -140,7 +197,6 @@ func (f *liveForwards) applyLocked(p plan, persist func() error) error {
 	if e != nil {
 		return e
 	}
-	next := &client{cfg: cfg, tls: f.base.tls, access: &f.access}
 	usage := f.ensureUsageLocked()
 	added := map[int]*binding{}
 	defer func() {
@@ -150,6 +206,7 @@ func (f *liveForwards) applyLocked(p plan, persist func() error) error {
 	}()
 	now := time.Now()
 	wanted := map[int]bool{}
+	ruleClients := make(map[int]*client, len(p.Rules))
 	hasQuota := false
 	for _, r := range p.Rules {
 		if r.QuotaBytes > 0 {
@@ -158,6 +215,11 @@ func (f *liveForwards) applyLocked(p plan, persist func() error) error {
 		if r.Restricted(now) || r.QuotaExceeded(usage.used(r.Port)) {
 			continue
 		}
+		rc, err := f.clientForExitLocked(cfg, r.Exit)
+		if err != nil {
+			return fmt.Errorf("端口 %d: %w", r.Port, err)
+		}
+		ruleClients[r.Port] = rc
 		wanted[r.Port] = true
 		if f.active[r.Port] == nil {
 			l, e := net.Listen("tcp", ":"+strconv.Itoa(r.Port))
@@ -200,6 +262,7 @@ func (f *liveForwards) applyLocked(p plan, persist func() error) error {
 			b.guard.configure(r.QuotaBytes, r.RateBps)
 		}
 		guard := b.guard
+		next := ruleClients[port]
 		m := fixedTarget{strconv.Itoa(port), strings.TrimSpace(r.Target)}
 		b.handle = func(c net.Conn) { next.forward(c, m, guard) }
 		if b.expiry != nil {

@@ -23,6 +23,7 @@ type agentCache struct {
 	Revision   revision
 	Upstream   *mgmt.Upstream       `json:"upstream,omitempty"`
 	Access     *mgmt.AccessRevision `json:"access,omitempty"`
+	Exits      *mgmt.ExitsRevision  `json:"exits,omitempty"`
 }
 type nodeAgent struct {
 	id, endpoint, token, path string
@@ -30,8 +31,33 @@ type nodeAgent struct {
 	current                   revision
 	upstream                  *mgmt.Upstream
 	access                    *mgmt.AccessRevision
+	exits                     *mgmt.ExitsRevision
 	h                         heartbeat
 	f                         *liveForwards
+}
+
+func (a *nodeAgent) applyExits(er *mgmt.ExitsRevision, persist bool) error {
+	if er == nil || er.Version == "" {
+		return errors.New("多出口配置不完整")
+	}
+	copied := &mgmt.ExitsRevision{
+		Version: er.Version,
+		Exits:   append([]mgmt.ExitRoute(nil), er.Exits...),
+	}
+	if a.f != nil {
+		if err := a.f.setExits(copied.Exits); err != nil {
+			return err
+		}
+	}
+	if persist {
+		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, a.upstream, a.access, copied}); err != nil {
+			return err
+		}
+	}
+	a.exits = copied
+	a.h.ExitsApplied = copied.Version
+	a.h.ExitsError = ""
+	return nil
 }
 
 func (a *nodeAgent) applyAccess(ar *mgmt.AccessRevision, persist bool) error {
@@ -44,7 +70,7 @@ func (a *nodeAgent) applyAccess(ar *mgmt.AccessRevision, persist bool) error {
 	}
 	copied := &mgmt.AccessRevision{Version: ar.Version, Policy: ar.Policy.Normalize()}
 	if persist {
-		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, a.upstream, copied}); err != nil {
+		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, a.upstream, copied, a.exits}); err != nil {
 			return err
 		}
 	}
@@ -81,7 +107,7 @@ func (a *nodeAgent) applyUpstream(u *mgmt.Upstream, persist bool) error {
 	copied.Host = host
 	copied.Port = port
 	if persist {
-		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, &copied, a.access}); err != nil {
+		if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, a.current, &copied, a.access, a.exits}); err != nil {
 			return err
 		}
 	}
@@ -137,6 +163,11 @@ func newAgent(cfg config, f *liveForwards, initial plan) (*nodeAgent, error) {
 				return nil, ae
 			}
 		}
+		if cache.Exits != nil {
+			if ee := a.applyExits(cache.Exits, false); ee != nil {
+				return nil, ee
+			}
+		}
 	} else if !os.IsNotExist(e) {
 		return nil, e
 	}
@@ -160,7 +191,7 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 		}
 		req.Header.Set("Authorization", "Bearer "+a.token)
 		req.Header.Set("X-Node-ID", a.id)
-		req.Header.Set("X-Port-Policy", "4")
+		req.Header.Set("X-Port-Policy", "5")
 		req.Header.Set("X-Node-Version", appVersion)
 		req.Header.Set("Content-Type", "application/json")
 		res, e := a.http.Do(req)
@@ -178,12 +209,13 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 				restricted.Version = "revoked"
 				restricted.Plan.Rules = nil
 				a.f.revoke()
-				if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, restricted, nil, nil}); err != nil {
+				if err := mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, restricted, nil, nil, nil}); err != nil {
 					return err
 				}
 				a.current = restricted
 				a.upstream = nil
 				a.access = nil
+				a.exits = nil
 				a.h.Applied = restricted.Version
 			}
 			return fmt.Errorf("中心 HTTP %d: %.200s", res.StatusCode, body)
@@ -193,6 +225,7 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 			Desired   *revision
 			Upstream  *mgmt.Upstream       `json:"upstream"`
 			Access    *mgmt.AccessRevision `json:"access"`
+			Exits     *mgmt.ExitsRevision  `json:"exits"`
 			Month     string               `json:"month"`
 			Usage     map[int]int64        `json:"usage"`
 		}
@@ -223,6 +256,16 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 				}
 			}
 		}
+		if reply.Exits != nil && reply.Exits.Version != a.h.ExitsApplied {
+			if !(i > 0 && a.h.ExitsError != "") {
+				if ee := a.applyExits(reply.Exits, true); ee != nil {
+					a.h.ExitsError = ee.Error()
+					log.Printf("center exits apply: %v", ee)
+				} else {
+					sideChanged = true
+				}
+			}
+		}
 		a.h.Initial = nil
 		if reply.Bootstrap {
 			a.h.Initial = &a.current.Plan
@@ -242,7 +285,7 @@ func (a *nodeAgent) poll(ctx context.Context) error {
 			return nil
 		}
 		a.h.Tried = v.Version
-		e = a.f.apply(v.Plan, func() error { return mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, *v, a.upstream, a.access}) })
+		e = a.f.apply(v.Plan, func() error { return mgmt.SaveJSON(a.path, agentCache{a.id, a.endpoint, *v, a.upstream, a.access, a.exits}) })
 		if e != nil {
 			a.h.Error = e.Error()
 			log.Printf("center apply: %v", e)

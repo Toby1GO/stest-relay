@@ -18,6 +18,7 @@ type Mapping struct {
 	Remark     string     `json:"remark,omitempty"`
 	Port       int        `json:"port"`
 	Target     string     `json:"target"`
+	Exit       string     `json:"exit,omitempty"`
 	UDP        bool       `json:"udp"`
 	Disabled   bool       `json:"disabled,omitempty"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
@@ -47,6 +48,19 @@ type Upstream struct {
 	Certificate string `json:"certificate"`
 }
 
+type ExitRoute struct {
+	ID          string `json:"id"`
+	Host        string `json:"host"`
+	Port        string `json:"port,omitempty"`
+	Token       string `json:"token"`
+	Certificate string `json:"certificate"`
+}
+
+type ExitsRevision struct {
+	Version string      `json:"version"`
+	Exits   []ExitRoute `json:"exits,omitempty"`
+}
+
 type Revision struct {
 	Version string `json:"version"`
 	Plan    Plan   `json:"plan"`
@@ -60,6 +74,8 @@ type Heartbeat struct {
 	UpstreamError   string `json:"upstreamError,omitempty"`
 	AccessApplied   string `json:"accessApplied,omitempty"`
 	AccessError     string `json:"accessError,omitempty"`
+	ExitsApplied    string `json:"exitsApplied,omitempty"`
+	ExitsError      string `json:"exitsError,omitempty"`
 	Initial         *Plan  `json:"initial,omitempty"`
 	Exhausted       []int  `json:"exhausted,omitempty"`
 }

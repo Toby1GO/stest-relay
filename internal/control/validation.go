@@ -36,6 +36,9 @@ func (p Plan) Validate() error {
 		if r.RateBps < 0 || r.RateBps > MaxRateBps {
 			return fmt.Errorf("端口 %d 的限速设置无效", r.Port)
 		}
+		if r.Exit != "" && !NodeID.MatchString(r.Exit) {
+			return fmt.Errorf("端口 %d 的出口节点标识无效", r.Port)
+		}
 		dest := strings.TrimSpace(r.Target)
 		host, port, e := net.SplitHostPort(dest)
 		n, pe := strconv.Atoi(port)

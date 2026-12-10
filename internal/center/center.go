@@ -43,32 +43,34 @@ type entry struct {
 	Text string    `json:"text"`
 }
 type managedNode struct {
-	Install       *enrollment       `json:"enrollment,omitempty"`
-	Role          string            `json:"role,omitempty"`
-	ID            string            `json:"id"`
-	Region        string            `json:"region"`
-	Secret        string            `json:"secret,omitempty"` // only the hash is stored
-	Desired       *revision         `json:"desired"`
-	Upstream      *control.Upstream `json:"upstream,omitempty"`
-	Migration     *migration        `json:"migration,omitempty"`
-	RevokedStatic []string          `json:"revokedStatic,omitempty"`
-	Incarnation   int               `json:"incarnation,omitempty"`
-	RetireSecret  string            `json:"retireSecret,omitempty"`
-	RetireUntil   time.Time         `json:"retireUntil,omitempty"`
-	RetireIncarn  int               `json:"retireIncarn,omitempty"`
-	History       []entry           `json:"history"`
+	Install       *enrollment          `json:"enrollment,omitempty"`
+	Role          string               `json:"role,omitempty"`
+	ID            string               `json:"id"`
+	Region        string               `json:"region"`
+	Secret        string               `json:"secret,omitempty"` // only the hash is stored
+	Desired       *revision            `json:"desired"`
+	Upstream      *control.Upstream    `json:"upstream,omitempty"`
+	ExtraExits    map[string]extraExit `json:"extraExits,omitempty"`
+	Migration     *migration           `json:"migration,omitempty"`
+	RevokedStatic []string             `json:"revokedStatic,omitempty"`
+	Incarnation   int                  `json:"incarnation,omitempty"`
+	RetireSecret  string               `json:"retireSecret,omitempty"`
+	RetireUntil   time.Time            `json:"retireUntil,omitempty"`
+	RetireIncarn  int                  `json:"retireIncarn,omitempty"`
+	History       []entry              `json:"history"`
 }
 type heartbeat = control.Heartbeat
 type observed struct {
 	heartbeat
-	Seen           time.Time `json:"seen"`
-	PortPolicy     bool      `json:"portPolicy"`
-	TrafficPolicy  bool      `json:"trafficPolicy"`
-	UpstreamPolicy bool      `json:"upstreamPolicy"`
-	AccessPolicy   bool      `json:"accessPolicy"`
-	ExitSync       bool      `json:"exitSync"`
-	Port           int       `json:"port,omitempty"`
-	Version        string    `json:"version,omitempty"`
+	Seen            time.Time `json:"seen"`
+	PortPolicy      bool      `json:"portPolicy"`
+	TrafficPolicy   bool      `json:"trafficPolicy"`
+	UpstreamPolicy  bool      `json:"upstreamPolicy"`
+	AccessPolicy    bool      `json:"accessPolicy"`
+	MultiExitPolicy bool      `json:"multiExitPolicy"`
+	ExitSync        bool      `json:"exitSync"`
+	Port            int       `json:"port,omitempty"`
+	Version         string    `json:"version,omitempty"`
 }
 type center struct {
 	bootstrapURL, pin, centerPEM string
@@ -274,6 +276,11 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.switchUpstream(w, r)
+	case r.URL.Path == "/api/nodes/exits" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.manageExtraExits(w, r)
 	case r.URL.Path == "/api/nodes/migrate" && r.Method == "POST":
 		if !requireAdmin() {
 			return
@@ -349,19 +356,26 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Online         bool              `json:"online"`
 			StagedB        string            `json:"stagedB,omitempty"`
 		}
+		type extraExitView struct {
+			ID          string `json:"id"`
+			Region      string `json:"region,omitempty"`
+			Host        string `json:"host,omitempty"`
+			ConnectHost string `json:"connectHost,omitempty"`
+		}
 		type row struct {
-			Usage          *control.Bytes `json:"usage,omitempty"`
-			PortUsage      map[int]int64  `json:"portUsage,omitempty"`
-			Host           string         `json:"host,omitempty"`
-			ConnectHost    string         `json:"connectHost,omitempty"`
-			Peer           string         `json:"peer,omitempty"`
-			Peers          []string       `json:"peers,omitempty"`
-			SharedWith     []string       `json:"sharedWith,omitempty"`
-			PendingInstall bool           `json:"pendingInstall"`
-			Migration      *migrationView `json:"migration,omitempty"`
-			AccessVersion  string         `json:"accessVersion,omitempty"`
-			AccessOverride bool           `json:"accessOverride,omitempty"`
-			Probe          probe          `json:"probe"`
+			Usage          *control.Bytes  `json:"usage,omitempty"`
+			PortUsage      map[int]int64   `json:"portUsage,omitempty"`
+			Host           string          `json:"host,omitempty"`
+			ConnectHost    string          `json:"connectHost,omitempty"`
+			Peer           string          `json:"peer,omitempty"`
+			Peers          []string        `json:"peers,omitempty"`
+			ExtraExits     []extraExitView `json:"extraExits,omitempty"`
+			SharedWith     []string        `json:"sharedWith,omitempty"`
+			PendingInstall bool            `json:"pendingInstall"`
+			Migration      *migrationView  `json:"migration,omitempty"`
+			AccessVersion  string          `json:"accessVersion,omitempty"`
+			AccessOverride bool            `json:"accessOverride,omitempty"`
+			Probe          probe           `json:"probe"`
 			managedNode
 			Generation string   `json:"generation"`
 			Status     observed `json:"status"`
@@ -451,9 +465,32 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					StagedB:        staged.B,
 				}
 			}
+			var extraViews []extraExitView
+			if n.Role != "B" && len(n.ExtraExits) > 0 {
+				var eids []string
+				for eid := range n.ExtraExits {
+					eids = append(eids, eid)
+				}
+				sort.Strings(eids)
+				for _, eid := range eids {
+					ex := n.ExtraExits[eid]
+					ev := extraExitView{ID: eid}
+					if b, ok := c.nodes[eid]; ok {
+						ev.Region = b.Region
+						if sess.Admin && b.Install != nil {
+							ev.Host = b.Install.Host
+						}
+					}
+					if sess.Admin {
+						ev.ConnectHost = ex.ConnectHost
+					}
+					extraViews = append(extraViews, ev)
+				}
+			}
 			n.Secret = ""
 			n.Install = nil
 			n.Upstream = nil
+			n.ExtraExits = nil
 			n.Migration = nil
 			n.RevokedStatic = nil
 			n.RetireSecret = ""
@@ -471,7 +508,7 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				s.B = ""
 				s.Version = ""
 			}
-			rows = append(rows, row{Usage: usage[n.ID], PortUsage: portUsage[n.ID], Host: host, ConnectHost: connectHost, Peer: peer, Peers: peers, SharedWith: owners[n.ID], PendingInstall: pending, Migration: migView, AccessVersion: accessVer, AccessOverride: accessOverride, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
+			rows = append(rows, row{Usage: usage[n.ID], PortUsage: portUsage[n.ID], Host: host, ConnectHost: connectHost, Peer: peer, Peers: peers, ExtraExits: extraViews, SharedWith: owners[n.ID], PendingInstall: pending, Migration: migView, AccessVersion: accessVer, AccessOverride: accessOverride, Probe: c.probes[n.ID], managedNode: n, Generation: generation, Status: s, Online: time.Since(s.Seen) < 50*time.Second})
 		}
 		sort.Slice(rows, func(i, j int) bool { return rows[i].ID < rows[j].ID })
 		jsonOut(w, rows)
@@ -534,11 +571,35 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				c.nodes[bNode.ID] = bNode
 			}
 		}
+		extraBackups := map[string]managedNode{}
+		if n.Role == "B" {
+			for cid, cn := range c.nodes {
+				if cn.Role != "B" && len(cn.ExtraExits) > 0 {
+					if _, has := cn.ExtraExits[in.ID]; has {
+						extraBackups[cid] = cn
+						nextExtra := map[string]extraExit{}
+						for k, v := range cn.ExtraExits {
+							if k != in.ID {
+								nextExtra[k] = v
+							}
+						}
+						if len(nextExtra) == 0 {
+							nextExtra = nil
+						}
+						cn.ExtraExits = nextExtra
+						c.nodes[cid] = cn
+					}
+				}
+			}
+		}
 		delete(c.nodes, in.ID)
 		if e := control.SaveJSON(c.path, c.nodes); e != nil {
 			c.nodes[in.ID] = n
 			if peerBackup != nil {
 				c.nodes[peerID] = *peerBackup
+			}
+			for cid, prev := range extraBackups {
+				c.nodes[cid] = prev
 			}
 			http.Error(w, e.Error(), 500)
 			return
@@ -578,6 +639,19 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "仅管理员可修改节点 UDP 设置", 403)
 			return
 		}
+		for i := range in.Plan.Rules {
+			ex := strings.TrimSpace(in.Plan.Rules[i].Exit)
+			if ex != "" && n.Install != nil && ex == n.Install.Peer {
+				ex = ""
+			}
+			in.Plan.Rules[i].Exit = ex
+			if ex != "" {
+				if _, ok := n.ExtraExits[ex]; !ok {
+					http.Error(w, fmt.Sprintf("端口 %d 指定的出口 %s 未绑定到此入口节点", in.Plan.Rules[i].Port, ex), 400)
+					return
+				}
+			}
+		}
 		if e := in.Plan.Validate(); e != nil {
 			http.Error(w, e.Error(), 400)
 			return
@@ -588,6 +662,10 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !c.live[n.ID].TrafficPolicy && needsTrafficPolicy(in.Plan) {
 			http.Error(w, "请先将入口节点 A 更新至支持流量限额与限速的版本后再发布", 409)
+			return
+		}
+		if !c.live[n.ID].MultiExitPolicy && needsMultiExit(in.Plan) {
+			http.Error(w, "请先将入口节点 A 更新至支持多出口的版本（v1.7.0+）后再发布", 409)
 			return
 		}
 		v, e := nonce()
@@ -630,7 +708,7 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, e.Error(), 400)
 		return
 	}
-	if len(h.Error) > 2048 || len(h.B) > 512 || len(h.Exhausted) > 2048 || len(h.UpstreamError) > 2048 || len(h.AccessError) > 2048 {
+	if len(h.Error) > 2048 || len(h.B) > 512 || len(h.Exhausted) > 2048 || len(h.UpstreamError) > 2048 || len(h.AccessError) > 2048 || len(h.ExitsError) > 2048 {
 		http.Error(w, "状态过长", 400)
 		return
 	}
@@ -656,13 +734,14 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		}
 		h.Initial = nil
 		c.liveStaged[n.ID] = observed{
-			heartbeat:      h,
-			Seen:           now.UTC(),
-			PortPolicy:     policyVer >= 1,
-			TrafficPolicy:  policyVer >= 2,
-			UpstreamPolicy: policyVer >= 3,
-			AccessPolicy:   policyVer >= 4,
-			Version:        nodeVer,
+			heartbeat:       h,
+			Seen:            now.UTC(),
+			PortPolicy:      policyVer >= 1,
+			TrafficPolicy:   policyVer >= 2,
+			UpstreamPolicy:  policyVer >= 3,
+			AccessPolicy:    policyVer >= 4,
+			MultiExitPolicy: policyVer >= 5,
+			Version:         nodeVer,
 		}
 		resp := map[string]any{}
 		if policyVer >= 2 {
@@ -675,6 +754,12 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 			eff := c.effectiveAccessLocked(n.ID)
 			if eff.Version != h.AccessApplied {
 				resp["access"] = eff
+			}
+		}
+		if policyVer >= 5 {
+			exitsRev := c.effectiveExitsLocked(n.ID, true)
+			if exitsRev.Version != h.ExitsApplied {
+				resp["exits"] = exitsRev
 			}
 		}
 		if n.Desired != nil {
@@ -752,13 +837,14 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		n = c.nodes[n.ID]
 	}
 	c.live[n.ID] = observed{
-		heartbeat:      h,
-		Seen:           now.UTC(),
-		PortPolicy:     policyVer >= 1,
-		TrafficPolicy:  policyVer >= 2,
-		UpstreamPolicy: policyVer >= 3,
-		AccessPolicy:   policyVer >= 4,
-		Version:        nodeVer,
+		heartbeat:       h,
+		Seen:            now.UTC(),
+		PortPolicy:      policyVer >= 1,
+		TrafficPolicy:   policyVer >= 2,
+		UpstreamPolicy:  policyVer >= 3,
+		AccessPolicy:    policyVer >= 4,
+		MultiExitPolicy: policyVer >= 5,
+		Version:         nodeVer,
 	}
 	resp := map[string]any{}
 	if policyVer >= 2 {
@@ -774,6 +860,12 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		eff := c.effectiveAccessLocked(n.ID)
 		if eff.Version != h.AccessApplied {
 			resp["access"] = eff
+		}
+	}
+	if policyVer >= 5 {
+		exitsRev := c.effectiveExitsLocked(n.ID, false)
+		if exitsRev.Version != h.ExitsApplied {
+			resp["exits"] = exitsRev
 		}
 	}
 	if needsPolicy(n.Desired.Plan) && !c.live[n.ID].PortPolicy {
@@ -810,10 +902,33 @@ func (c *center) sync(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, resp)
 		return
 	}
+	if needsMultiExit(n.Desired.Plan) && !c.live[n.ID].MultiExitPolicy {
+		safe := *n.Desired
+		safe.Version = "compat3-" + safe.Version
+		safe.Plan.Rules = nil
+		for _, rule := range n.Desired.Plan.Rules {
+			if rule.Exit == "" {
+				safe.Plan.Rules = append(safe.Plan.Rules, rule)
+			}
+		}
+		if safe.Version != h.Applied {
+			resp["desired"] = safe
+		}
+		jsonOut(w, resp)
+		return
+	}
 	if n.Desired.Version != h.Applied {
 		resp["desired"] = n.Desired
 	}
 	jsonOut(w, resp)
+}
+func needsMultiExit(p plan) bool {
+	for _, rule := range p.Rules {
+		if rule.Exit != "" {
+			return true
+		}
+	}
+	return false
 }
 func needsPolicy(p plan) bool {
 	for _, rule := range p.Rules {

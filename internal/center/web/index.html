@@ -24,10 +24,10 @@
 <div class="topo-grid" v-if="topologyGroups.groups.length">
 <div class="topo-link" v-for="g in topologyGroups.groups" :key="g.key" :class="{degraded:g.anyOffline}">
 <div class="topo-entries">
-<button type="button" class="topo-node" :class="{off:!a.online}" v-for="a in g.clients" :key="a.id" :title="(a.region||a.id)+' ('+a.id+')'+(a.connectHost?' · 经 '+a.connectHost:'')" @click="openNode(a)">
+<button type="button" class="topo-node" :class="{off:!item.node.online}" v-for="item in g.clients" :key="g.key+':'+item.node.id" :title="(item.node.region||item.node.id)+' ('+item.node.id+')'+(item.extra?' · 附加出口':'')+(item.via?' · 经 '+item.via:'')" @click="openNode(item.node)">
 <span class="chip">A</span>
-<span class="topo-node-info"><b>{{a.region||a.id}}</b><small>{{a.connectHost?'内网 '+a.connectHost:(a.host||a.id)}}</small></span>
-<span class="topo-ms">{{a.online?latency(a):'离线'}}</span>
+<span class="topo-node-info"><b>{{item.node.region||item.node.id}}</b><small>{{item.extra?'附加 · ':''}}{{item.via?'内网 '+item.via:(item.node.host||item.node.id)}}</small></span>
+<span class="topo-ms">{{item.node.online?latency(item.node):'离线'}}</span>
 </button>
 </div>
 <div class="topo-arrow" aria-hidden="true"><span>▸</span></div>
@@ -88,7 +88,7 @@
 <p class="empty" v-if="!inventory.length">{{nodes.length?'没有匹配的节点':(isAdmin?'暂无节点，可点击「接入节点」登记。':'暂无已分配节点，请联系管理员。')}}</p>
 <div class="inventory"><div class="asset" v-for="n in inventory" :key="n.id">
 <div class="rule-head"><span class="chip" :class="{exit:n.role==='B'}">{{n.role||'A'}}</span><b>{{n.region||n.id}}</b><span class="badge" :class="{off:!n.online}">{{n.online?'在线':'离线'}}</span></div>
-<small>{{n.id}} · {{n.role==='B'?'出口节点':'入口节点'}}{{n.status.version?' · '+n.status.version:''}}</small><dl><dt>公网 IP</dt><dd>{{n.host||'未登记'}}</dd><template v-if="n.role==='B'"><dt>接入入口</dt><dd>{{n.peers?.length?n.peers.join('、'):(n.peer||'暂无')}}</dd></template><template v-else><dt>关联出口</dt><dd>{{n.peer||'未绑定'}}</dd><template v-if="n.connectHost"><dt>连接地址</dt><dd class="mono">{{n.connectHost}}</dd></template></template><dt>探测地址</dt><dd>{{n.probe?.address||'—'}}</dd><dt>中心延迟</dt><dd>{{latency(n)}}</dd><dt>最近联系</dt><dd>{{date(n.status.seen)}}</dd></dl>
+<small>{{n.id}} · {{n.role==='B'?'出口节点':'入口节点'}}{{n.status.version?' · '+n.status.version:''}}</small><dl><dt>公网 IP</dt><dd>{{n.host||'未登记'}}</dd><template v-if="n.role==='B'"><dt>接入入口</dt><dd>{{n.peers?.length?n.peers.join('、'):(n.peer||'暂无')}}</dd></template><template v-else><dt>默认出口</dt><dd>{{n.peer||'未绑定'}}</dd><template v-if="n.connectHost"><dt>连接地址</dt><dd class="mono">{{n.connectHost}}</dd></template><template v-if="n.extraExits?.length"><dt>附加出口</dt><dd>{{n.extraExits.map(x=>x.id+(x.connectHost?' ('+x.connectHost+')':'')).join('、')}}</dd></template></template><dt>探测地址</dt><dd>{{n.probe?.address||'—'}}</dd><dt>中心延迟</dt><dd>{{latency(n)}}</dd><dt>最近联系</dt><dd>{{date(n.status.seen)}}</dd></dl>
 <div class="shared-row" v-if="isAdmin && n.sharedWith?.length"><span>已分配：</span><span class="tag" v-for="u in n.sharedWith" :key="u">{{u}}</span></div>
 <div class="mig-box" :class="{ready:n.migration.ready}" v-if="isAdmin && n.migration">
 <div class="mig-box-head"><b>迁移 → {{n.migration.host}}</b><span class="badge" :class="{off:!n.migration.ready}">{{n.migration.ready?'新机就绪':'等待安装'}}</span></div>
@@ -110,7 +110,7 @@
 </template>
 <template v-else-if="canOperateNode(n)">
 <button type="button" v-if="n.role==='B'" :disabled="busy||!!n.migration" @click="openAttach(n)">＋ 接入入口</button>
-<button type="button" v-else :disabled="busy||!!n.migration" @click="openUpstream(n)">换出口</button>
+<button type="button" v-else :disabled="busy||!!n.migration" @click="openUpstream(n)">出口管理</button>
 <button type="button" class="mig-btn" :disabled="busy||!!n.migration" @click="openMigrate(n)">迁移</button>
 <button type="button" :disabled="busy" @click="renameNode(n)">编辑</button>
 <button type="button" class="danger" @click="removeNode(n)" :disabled="busy">删除</button>
@@ -196,7 +196,8 @@
 <p v-if="!filteredRules.length" class="empty">{{form.rules.length?'没有匹配的规则，请清空搜索关键词。':'暂无端口映射，点击「＋ 添加映射」或「导入」添加。'}}</p>
 <div class="rule-card" v-for="r in pagedRules" :key="id+':'+ruleKey(r)">
 <div class="rule-head"><label class="pick-rule"><input type="checkbox" :aria-label="'选择端口 '+(r.port||'待设置')" :checked="selected.has(r)" @change="$event.target.checked?selected.add(r):selected.delete(r)"></label><b>#{{ruleIndex(r)+1}} · 端口 {{r.port||'待设置'}}</b><span class="badge" :class="ruleBadgeClass(r)">{{ruleState(r)}}</span><div class="rule-head-actions"><button type="button" @click="openRuleModal(r)">编辑</button><button type="button" @click="removeRule(r)">移除</button></div></div>
-<div class="rule-meta" v-if="r.quotaBytes>0 || r.rateBps>0 || portUsedBytes(node,r.port)>0">
+<div class="rule-meta" v-if="r.exit || r.quotaBytes>0 || r.rateBps>0 || portUsedBytes(node,r.port)>0">
+<span class="tag exit-tag" v-if="r.exit">出口 {{exitLabel(node,r.exit)}}</span>
 <span class="quota-bar" v-if="r.quotaBytes>0"><span class="quota-track"><span class="quota-fill" :class="quotaTone(portUsedBytes(node,r.port),r.quotaBytes,isQuotaExceeded(node,r))" :style="{width:quotaPercent(portUsedBytes(node,r.port),r.quotaBytes)+'%'}"></span></span>本月 {{volume(portUsedBytes(node,r.port))}} / {{formatQuota(r.quotaBytes)}}</span>
 <span class="tag" v-else-if="portUsedBytes(node,r.port)>0">本月已用 {{volume(portUsedBytes(node,r.port))}}</span>
 <span class="tag" v-if="r.rateBps>0">限速 {{formatRate(r.rateBps)}}</span>
@@ -204,6 +205,7 @@
 <div class="fields rule-fields">
 <label>入口端口<input type="number" min="1" max="65535" inputmode="numeric" required v-model.number="r.port"></label>
 <label>目标地址和端口<input required v-model.trim="r.target" placeholder="tw-node.example:1080" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+<label v-if="node.extraExits?.length || r.exit">出口线路<select v-model="r.exit" :disabled="!node.status.multiExitPolicy"><option value="">默认出口（{{exitLabel(node,node.peer)}}）</option><option v-for="ex in node.extraExits||[]" :key="ex.id" :value="ex.id">{{ex.region||ex.id}} · {{ex.id}}</option><option v-if="r.exit && !(node.extraExits||[]).some(x=>x.id===r.exit)" :value="r.exit">{{r.exit}}（未绑定）</option></select></label>
 <label>到期时间 · 本地时间<input aria-label="到期时间" type="datetime-local" :value="localDate(r.expiresAt)" @input="setExpiry(r,$event.target.value)" :disabled="!node.status.portPolicy"></label>
 <label>本月限额 (GiB)<input type="number" min="0" max="1048576" step="any" inputmode="decimal" v-model.trim="r._quotaGiB" @input="syncRuleLimits(r)" :disabled="!node.status.trafficPolicy" placeholder="不限"></label>
 <label>限速 (Mbps)<input type="number" min="0" max="1000000" step="any" inputmode="decimal" v-model.trim="r._rateMbps" @input="syncRuleLimits(r)" :disabled="!node.status.trafficPolicy" placeholder="不限"></label>
@@ -226,6 +228,7 @@
 <div class="dialog-grid">
 <label>入口端口 *<input ref="rulePortInput" type="number" min="1" max="65535" inputmode="numeric" required autofocus v-model.trim="ruleDraft.port" :placeholder="'建议 '+suggestedPort"></label>
 <label>目标地址和端口 *<input required v-model.trim="ruleDraft.target" placeholder="tw-node.example:1080" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+<label class="full-row" v-if="node?.extraExits?.length || ruleDraft.exit">出口线路<select v-model="ruleDraft.exit" :disabled="!node?.status?.multiExitPolicy"><option value="">默认出口（{{exitLabel(node,node?.peer)}}）</option><option v-for="ex in node?.extraExits||[]" :key="ex.id" :value="ex.id">{{ex.region||ex.id}} · {{ex.id}}</option></select><span class="field-hint">选择该端口映射走哪台出口 server，默认走主出口</span></label>
 <label>本月流量上限 (GiB)<input type="number" min="0" max="1048576" step="any" inputmode="decimal" v-model.trim="ruleDraft.quotaGiB" :disabled="!node?.status?.trafficPolicy" placeholder="留空或 0 不限"><span class="field-hint">1 GiB = 1024 MiB，自然月重置</span></label>
 <label>限速 (Mbps)<input type="number" min="0" max="1000000" step="any" inputmode="decimal" v-model.trim="ruleDraft.rateMbps" :disabled="!node?.status?.trafficPolicy" placeholder="留空或 0 不限"><span class="field-hint">{{ratePreview(ruleDraft.rateMbps)}}</span></label>
 <label>到期时间 · 本地时间<input type="datetime-local" v-model="ruleDraft.expiresLocal" :disabled="!node?.status?.portPolicy"></label>
@@ -301,14 +304,38 @@
 <p v-if="attachError" role="alert" class="error">{{attachError}}</p>
 <div class="dialog-actions"><button type="button" :disabled="busy" @click="$refs.attachDialog.close()">取消</button><button type="submit" class="primary" :disabled="busy">生成 Client 安装命令</button></div>
 </form></dialog>
-<dialog ref="upstreamDialog" aria-labelledby="upstream-title" @close="upstreamError=''"><h2 id="upstream-title">切换出口 / 连接地址：{{upstreamForm.id}}</h2>
-<form @submit.prevent="submitUpstream">
-<p class="hint">在线热切换入口节点 {{upstreamForm.id}} 所连接的出口 server 或连接地址（如切到 IX 内网 IP），不中断已有连接。</p>
-<label>目标出口 Server *<select required v-model="upstreamForm.server"><option v-for="b in installedExits" :key="b.id" :value="b.id">{{b.region||b.id}} · {{b.id}} ({{b.host}})</option></select></label>
-<label>连接出口地址（选填，IX 内网直连填内网 IP）<input autofocus v-model.trim="upstreamForm.connectIP" placeholder="留空则使用所选 server 公网 IP" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+<dialog ref="upstreamDialog" class="rule-dialog" aria-labelledby="upstream-title" @close="upstreamError='';upstreamNotice=''"><h2 id="upstream-title">出口线路管理：{{upstreamNode?.region||upstreamForm.id}} ({{upstreamForm.id}})</h2>
+<div v-if="upstreamNotice" role="status" class="notice">{{upstreamNotice}}</div>
 <p v-if="upstreamError" role="alert" class="error">{{upstreamError}}</p>
-<div class="dialog-actions"><button type="button" :disabled="busy" @click="$refs.upstreamDialog.close()">取消</button><button type="submit" class="primary" :disabled="busy">确认切换</button></div>
-</form></dialog>
+<fieldset class="exit-section"><legend>附加出口（保留旧出口，按规则选用）</legend>
+<p class="hint">给当前入口额外挂载更多出口 server（例如保留旧出口给老客户，新增 IXHK 给新规则使用）。老规则不受任何影响，在「转发规则」里可为单条规则选择出口线路。</p>
+<p class="error" v-if="upstreamNode && upstreamNode.online && !upstreamNode.status.multiExitPolicy">提示：入口 {{upstreamNode.id}} 尚未升级到 v1.7.0+，请先在该 client 上执行 stest update 后再绑定附加出口。</p>
+<div class="exit-list" v-if="upstreamNode?.extraExits?.length">
+<div class="exit-item" v-for="ex in upstreamNode.extraExits" :key="ex.id">
+<div><b>{{ex.region||ex.id}} · {{ex.id}}</b><small>{{ex.connectHost?'自定义连接 '+ex.connectHost:(ex.host||'默认公网连接')}}</small></div>
+<button type="button" class="danger" :disabled="busy" @click="removeExtraExit(ex.id)">解绑</button>
+</div>
+</div>
+<p class="hint" v-else style="margin-top:8px">暂未挂载附加出口。</p>
+<form @submit.prevent="addExtraExit" v-if="availableExtraExits.length" style="margin-top:10px">
+<div class="dialog-grid">
+<label>选择附加出口 Server *<select required v-model="extraExitForm.server"><option v-for="b in availableExtraExits" :key="b.id" :value="b.id">{{b.region||b.id}} · {{b.id}} ({{b.host}})</option></select></label>
+<label>连接地址（选填，IX 内网填内网 IP）<input v-model.trim="extraExitForm.connectIP" placeholder="留空直连出口公网 IP" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+</div>
+<div class="dialog-actions"><button type="submit" class="primary" :disabled="busy">＋ 添加附加出口</button></div>
+</form>
+<p class="hint" v-else style="margin-top:8px">没有其他可添加的已安装出口 server。</p>
+</fieldset>
+<details class="exit-details"><summary>切换默认主出口（当前：{{upstreamNode?.peer||'未绑定'}}）</summary>
+<form @submit.prevent="submitUpstream" style="margin-top:10px">
+<p class="hint">注意：切换默认主出口会把该入口上所有未指定附加出口的默认规则整机切到新出口。</p>
+<label>默认主出口 Server *<select required v-model="upstreamForm.server"><option v-for="b in installedExits" :key="b.id" :value="b.id">{{b.region||b.id}} · {{b.id}} ({{b.host}})</option></select></label>
+<label>主出口连接地址（选填，IX 内网直连填内网 IP）<input v-model.trim="upstreamForm.connectIP" placeholder="留空则使用所选 server 公网 IP" autocorrect="off" autocapitalize="none" spellcheck="false"></label>
+<div class="dialog-actions"><button type="submit" :disabled="busy">确认切换主出口</button></div>
+</form>
+</details>
+<div class="dialog-actions"><button type="button" :disabled="busy" @click="$refs.upstreamDialog.close()">关闭</button></div>
+</dialog>
 <dialog ref="migrateDialog" class="rule-dialog" aria-labelledby="migrate-title" @close="migrateError='';migrateTarget=null"><h2 id="migrate-title">迁移节点：{{migrateTarget?.region||migrateTarget?.id}} ({{migrateTarget?.role==='B'?'出口 Server':'入口 Client'}})</h2>
 <form v-if="migrateTarget" @submit.prevent="submitMigrate">
 <p class="hint" v-if="migrateTarget.role==='B'">旧出口（{{migrateTarget.host}}）保持运行；先在新机器安装并预热所有入口凭据，新机就绪后点击「完成切换」自动切换全部入口节点并停用旧出口，本月流量自动累加不丢失。</p>
@@ -339,6 +366,7 @@ function validEndpoint(target){const m=/^(?:\[[0-9a-fA-F:.%]+\]|[^:\s/\\@?#\[\]]
 function cleanPlan(plan){
   const rules=(plan?.rules||[]).map(r=>{
     const item={port:Number(r.port),target:(r.target||'').trim(),udp:!!r.udp};
+    if(r.exit)item.exit=String(r.exit).trim();
     if(r.customer)item.customer=r.customer;
     if(r.remark)item.remark=r.remark;
     if(r.disabled)item.disabled=true;
@@ -350,6 +378,7 @@ function cleanPlan(plan){
   return {rules,ip:(plan?.ip||'').trim(),ports:(plan?.ports||'').trim()};
 }
 function hydrateRule(r){
+  r.exit=r.exit||'';
   r._quotaGiB=r.quotaBytes>0?String(Number((r.quotaBytes/GIB).toFixed(4))):'';
   r._rateMbps=r.rateBps>0?String(Number((r.rateBps/MBPS_BYTES).toFixed(4))):'';
   return r;
@@ -406,12 +435,13 @@ Vue.createApp({
     billSearch:'',billFilter:'all',billPage:1,billPageSize:20,
     month:'',currentMonth:'',newRole:'A',pair:{},pairCmd:null,pairTitle:'',pairError:'',copied:'',
     attachForm:{server:'',client:'',clientIP:'',connectIP:'',region:''},attachError:'',
-    upstreamForm:{id:'',generation:'',server:'',connectIP:''},upstreamError:'',
+    upstreamForm:{id:'',generation:'',server:'',connectIP:''},upstreamError:'',upstreamNotice:'',
+    extraExitForm:{server:'',connectIP:''},
     migrateTarget:null,migrateForm:{host:'',connectHost:'',clientHosts:{}},migrateError:'',
     nodes:[],inventorySearch:'',topoSearch:'',topoFilter:'all',topoExpanded:false,
     ruleSearch:'',rulePage:1,rulePageSize:20,publishNotice:'',selected:new Set(),batchMsg:'',
     editingRule:null,
-    ruleDraft:{port:'',target:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false},
+    ruleDraft:{port:'',target:'',exit:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false},
     ruleModalError:'',ruleModalNotice:'',
     convertText:'',importText:'',importError:'',reading:false,fileRead:0,
     now:Date.now(),id:'',base:'',original:'',form:null,error:'',pollError:'',busy:false,sequence:0,timer:null,
@@ -423,7 +453,7 @@ Vue.createApp({
       if(!this.form)return [];
       const q=this.ruleSearch.trim().toLowerCase();
       if(!q)return this.form.rules;
-      return this.form.rules.filter(r=>(String(r.port||'')+' '+(r.target||'')+' '+(r.customer||'')+' '+(r.remark||'')).toLowerCase().includes(q));
+      return this.form.rules.filter(r=>(String(r.port||'')+' '+(r.target||'')+' '+(r.exit||'')+' '+(r.customer||'')+' '+(r.remark||'')).toLowerCase().includes(q));
     },
     totalRulePages(){return Math.max(1,Math.ceil(this.filteredRules.length/this.rulePageSize))},
     safeRulePage(){return Math.min(Math.max(1,this.rulePage),this.totalRulePages)},
@@ -500,13 +530,18 @@ Vue.createApp({
       for(const b of this.nodes){
         if(b.role!=='B')continue;
         const cids=b.peers?.length?b.peers:(b.peer?[b.peer]:[]);
-        const clients=cids.map(id=>byId.get(id)).filter(a=>a&&a.id!==b.id&&a.role!=='B');
+        const clients=cids.map(id=>byId.get(id)).filter(a=>a&&a.id!==b.id&&a.role!=='B').map(a=>{
+          const extraObj=(a.extraExits||[]).find(x=>x.id===b.id);
+          const isExtra=a.peer!==b.id && !!extraObj;
+          const via=isExtra?(extraObj.connectHost||''):(a.connectHost||'');
+          return {node:a,extra:isExtra,via};
+        });
         if(clients.length){
-          used.add(b.id);clients.forEach(a=>used.add(a.id));
-          const anyOffline=!b.online||clients.some(a=>!a.online);
+          used.add(b.id);clients.forEach(item=>used.add(item.node.id));
+          const anyOffline=!b.online||clients.some(item=>!item.node.online);
           if(this.topoFilter==='offline'&&!anyOffline)continue;
           if(this.topoFilter==='multi'&&clients.length<2)continue;
-          if(q&&!match(b)&&!clients.some(match))continue;
+          if(q&&!match(b)&&!clients.some(item=>match(item.node)))continue;
           groups.push({key:b.id,exit:b,clients,anyOffline});
         }
       }
@@ -520,6 +555,13 @@ Vue.createApp({
       return {groups,singles};
     },
     installedExits(){return this.nodes.filter(n=>n.role==='B'&&n.host&&!n.pendingInstall)},
+    upstreamNode(){return this.nodes.find(n=>n.id===this.upstreamForm.id)||null},
+    availableExtraExits(){
+      const n=this.upstreamNode;
+      if(!n)return [];
+      const taken=new Set([n.peer,...(n.extraExits||[]).map(x=>x.id)].filter(Boolean));
+      return this.installedExits.filter(b=>!taken.has(b.id));
+    },
     attachTargetExit(){return this.installedExits.find(n=>n.id===this.attachForm.server)||null},
     migrateBoundClients(){
       if(!this.migrateTarget||this.migrateTarget.role!=='B')return [];
@@ -667,6 +709,14 @@ Vue.createApp({
       }catch(e){this.error=e.message}finally{this.busy=false}
     },
     sortBills(key){this.billDesc=this.billSort===key?!this.billDesc:true;this.billSort=key;this.billPage=1},
+    exitLabel(n,exitID){
+      if(!exitID)return '主出口';
+      const ex=(n?.extraExits||[]).find(x=>x.id===exitID);
+      if(ex)return ex.region?ex.region+' · '+ex.id:ex.id;
+      const b=this.nodes.find(x=>x.id===exitID);
+      if(b)return b.region?b.region+' · '+b.id:b.id;
+      return exitID;
+    },
     openRuleModal(existing){
       if(!this.form||this.busy)return;
       const targetRule=existing&&typeof existing==='object'&&'port' in existing?existing:null;
@@ -676,6 +726,7 @@ Vue.createApp({
         this.ruleDraft={
           port:targetRule.port==null?'':String(targetRule.port),
           target:targetRule.target||'',
+          exit:targetRule.exit||'',
           quotaGiB:targetRule.quotaBytes>0?String(Number((targetRule.quotaBytes/GIB).toFixed(4))):'',
           rateMbps:targetRule.rateBps>0?String(Number((targetRule.rateBps/MBPS_BYTES).toFixed(4))):'',
           expiresLocal:this.localDate(targetRule.expiresAt),
@@ -685,7 +736,7 @@ Vue.createApp({
           disabled:!!targetRule.disabled
         };
       }else{
-        this.ruleDraft={port:'',target:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false};
+        this.ruleDraft={port:'',target:'',exit:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false};
       }
       this.ruleModalError='';this.ruleModalNotice='';
       this.$refs.ruleDialog.showModal();
@@ -727,9 +778,12 @@ Vue.createApp({
         expiresAt=d.toISOString();
       }
       if(this.ruleDraft.disabled && !this.node?.status?.portPolicy){this.ruleModalError='该入口节点不支持禁用策略';return}
+      const exitVal=(this.ruleDraft.exit||'').trim();
+      if(exitVal && !this.node?.status?.multiExitPolicy){this.ruleModalError='该入口节点尚未更新到支持多出口的版本（v1.7.0+），请先执行 stest update';return}
       if(editing){
         editing.port=port;
         editing.target=target;
+        editing.exit=exitVal;
         editing.udp=!!this.ruleDraft.udp;
         if(this.ruleDraft.disabled)editing.disabled=true; else delete editing.disabled;
         if(this.ruleDraft.customer)editing.customer=this.ruleDraft.customer; else delete editing.customer;
@@ -743,7 +797,7 @@ Vue.createApp({
         this.$refs.ruleDialog.close();
         return;
       }
-      const item={port,target,udp:!!this.ruleDraft.udp,disabled:!!this.ruleDraft.disabled};
+      const item={port,target,exit:exitVal,udp:!!this.ruleDraft.udp,disabled:!!this.ruleDraft.disabled};
       if(this.ruleDraft.customer)item.customer=this.ruleDraft.customer;
       if(this.ruleDraft.remark)item.remark=this.ruleDraft.remark;
       if(expiresAt)item.expiresAt=expiresAt;
@@ -754,7 +808,7 @@ Vue.createApp({
       this.publishNotice='';
       this.batchMsg='已添加端口 '+port+' 到草稿（#'+this.form.rules.length+'，共 '+this.form.rules.length+' 条），请点击「发布配置」生效。';
       if(keepOpen){
-        this.ruleDraft={port:'',target:'',quotaGiB:this.ruleDraft.quotaGiB,rateMbps:this.ruleDraft.rateMbps,expiresLocal:'',customer:'',remark:'',udp:this.ruleDraft.udp,disabled:false};
+        this.ruleDraft={port:'',target:'',exit:this.ruleDraft.exit,quotaGiB:this.ruleDraft.quotaGiB,rateMbps:this.ruleDraft.rateMbps,expiresLocal:'',customer:'',remark:'',udp:this.ruleDraft.udp,disabled:false};
         this.ruleModalNotice='已添加端口 '+port+' 到草稿（#'+this.form.rules.length+'），可继续填写下一条。';
         this.$nextTick(()=>this.$refs.rulePortInput?.focus());
       }else{
@@ -790,6 +844,7 @@ Vue.createApp({
           if(!validEndpoint(target))fail('目标格式应为 host:port');
           for(const k of ['disabled','udp'])if(r[k]!==undefined&&typeof r[k]!=='boolean')fail(k+' 须为 true 或 false');
           const item={port:r.port,target,udp:r.udp??false,disabled:r.disabled??false};
+          if(r.exit!==undefined){if(typeof r.exit!=='string')fail('exit 字段须为字符串');if(r.exit.trim())item.exit=r.exit.trim()}
           for(const [k,max] of [['customer',100],['remark',500]]){if(r[k]!==undefined){if(typeof r[k]!=='string'||[...r[k]].length>max)fail(k+' 字段过长或不是文字');if(r[k])item[k]=r[k]}}
           if(r.expiresAt!=null){if(typeof r.expiresAt!=='string'||!/(Z|[+-]\d\d:\d\d)$/i.test(r.expiresAt)||!Number.isFinite(Date.parse(r.expiresAt)))fail('到期时间须为带时区的 ISO 日期');item.expiresAt=new Date(r.expiresAt).toISOString()}
           if(r.quotaBytes!==undefined||r.quotaGiB!==undefined){
@@ -818,6 +873,7 @@ Vue.createApp({
     exportRules(){
       const rules=this.form.rules.filter(r=>!this.selected.size||this.selected.has(r)).map(r=>{
         const out={port:r.port,IP:r.target,udp:!!r.udp};
+        if(r.exit)out.exit=r.exit;
         if(r.customer)out.customer=r.customer;
         if(r.remark)out.remark=r.remark;
         if(r.disabled)out.disabled=true;
@@ -883,13 +939,45 @@ Vue.createApp({
     },
     openUpstream(n){
       this.upstreamForm={id:n.id,generation:n.generation,server:n.peer||this.installedExits[0]?.id||'',connectIP:n.connectHost||''};
-      this.upstreamError='';
+      const taken=new Set([n.peer,...(n.extraExits||[]).map(x=>x.id)].filter(Boolean));
+      const firstAvail=this.installedExits.find(b=>!taken.has(b.id));
+      this.extraExitForm={server:firstAvail?.id||'',connectIP:''};
+      this.upstreamError='';this.upstreamNotice='';
       this.$refs.upstreamDialog.showModal();
     },
-    async submitUpstream(){
-      this.busy=true;this.upstreamError='';
+    async addExtraExit(){
+      const n=this.upstreamNode;
+      if(!n||!this.extraExitForm.server)return;
+      this.busy=true;this.upstreamError='';this.upstreamNotice='';
       try{
-        await api('/api/nodes/upstream',this.upstreamForm);
+        await api('/api/nodes/exits',{id:n.id,generation:n.generation,action:'add',server:this.extraExitForm.server,connectIP:this.extraExitForm.connectIP});
+        const added=this.extraExitForm.server;
+        await this.refresh();
+        const fresh=this.upstreamNode;
+        if(fresh)this.upstreamForm.generation=fresh.generation;
+        this.extraExitForm={server:this.availableExtraExits[0]?.id||'',connectIP:''};
+        this.upstreamNotice='已添加附加出口 '+added+'，约 15 秒内热同步生效。现在可在「转发规则」中为新规则选择该出口，原有规则不受影响。';
+      }catch(e){this.upstreamError=e.message}finally{this.busy=false}
+    },
+    async removeExtraExit(serverID){
+      const n=this.upstreamNode;
+      if(!n||!confirm('确认解绑入口 '+n.id+' 的附加出口 '+serverID+'？'))return;
+      this.busy=true;this.upstreamError='';this.upstreamNotice='';
+      try{
+        await api('/api/nodes/exits',{id:n.id,generation:n.generation,action:'remove',server:serverID});
+        await this.refresh();
+        const fresh=this.upstreamNode;
+        if(fresh)this.upstreamForm.generation=fresh.generation;
+        this.extraExitForm={server:this.availableExtraExits[0]?.id||'',connectIP:''};
+        this.upstreamNotice='已解绑附加出口 '+serverID+'。';
+      }catch(e){this.upstreamError=e.message}finally{this.busy=false}
+    },
+    async submitUpstream(){
+      const n=this.upstreamNode;
+      if(!confirm('确认将 '+this.upstreamForm.id+' 的默认主出口切换到 '+this.upstreamForm.server+'？所有未指定附加出口的默认规则都将切往该出口。'))return;
+      this.busy=true;this.upstreamError='';this.upstreamNotice='';
+      try{
+        await api('/api/nodes/upstream',{...this.upstreamForm,generation:n?n.generation:this.upstreamForm.generation});
         this.$refs.upstreamDialog.close();
         await this.refresh();
       }catch(e){this.upstreamError=e.message}finally{this.busy=false}
