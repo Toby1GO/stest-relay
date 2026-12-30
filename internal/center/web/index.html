@@ -5,13 +5,48 @@
 <body><div id="app" v-cloak>
 <div class="shell">
 <nav class="rail" aria-label="主导航"><div class="brand"><i class="mark" aria-hidden="true"></i>STest<span class="ver-pill" v-if="isAdmin && me.version">{{me.version}}</span></div><div class="rail-label">工作空间</div>
-<button type="button" v-for="(tab,i) in tabs" :key="tab" :class="{current:page===tab}" :aria-current="page===tab?'page':null" @click="page=tab"><i class="nav-icon" :class="'nav-'+i"></i>{{tab}}</button>
+<button type="button" v-for="(tab,i) in tabs" :key="tab" :class="{current:page===tab}" :aria-current="page===tab?'page':null" @click="page=tab"><i class="nav-icon" :class="'nav-'+i"></i><span class="nav-text">{{tab}}</span><span class="nav-badge" :class="{danger:customerStats.expired>0}" v-if="isAdmin && tab==='客户管理' && customerStats.urgentCount>0" :title="'已到期 '+customerStats.expired+' · 3天内 '+customerStats.expiring3+' · 超额 '+customerStats.exceeded">{{customerStats.urgentCount>99?'99+':customerStats.urgentCount}}</span></button>
 <div class="rail-foot"><span class="avatar">{{avatarChar}}</span><div>{{me.note||me.username||'管理中心'}}<small>{{isAdmin?'总控管理员':'客户工作区'}}{{isAdmin && me.version?' · '+me.version:''}}</small></div></div></nav>
 <div class="workspace"><div class="topline"><span>工作空间 <em>/</em> <b>{{page}}</b></span><div class="topline-right"><span class="ver-pill" v-if="isAdmin && me.version">中心 {{me.version}}</span><time v-if="currentMonth">更新于 {{new Date(now).toLocaleTimeString('zh-CN',{hour12:false})}}</time></div></div>
 <header><h1>{{page}}</h1><div class="actions"><button type="button" @click="logout">退出登录</button><button type="button" v-if="isAdmin" @click="openRegister">手动接入</button><button type="button" v-if="isAdmin && installedExits.length" @click="openAttach()">＋ 接入新入口</button><button type="button" v-if="isAdmin" class="primary" @click="openPair">＋ 安装一对节点</button></div></header>
 <div v-if="displayError" role="alert" class="error banner">{{displayError}}</div>
-<div v-if="userNotice && page==='用户管理'" role="status" class="notice">{{userNotice}}</div>
-<div class="summary" v-if="isAdmin && page==='网络总览'"><div v-for="(k,i) in metrics" :key="k[0]"><span class="stat-icon" :class="'ic-'+i" aria-hidden="true">{{['▦','◉','⇄','◷'][i]}}</span><small>{{k[0]}}</small><strong>{{currentMonth?k[1]:'—'}}</strong></div></div>
+<div v-if="userNotice && (page==='客户管理' || page==='网络总览')" role="status" class="notice">{{userNotice}}</div>
+<div class="summary" v-if="isAdmin && page==='网络总览'">
+<div v-for="(k,i) in metrics" :key="k.label" :class="{clickable:!!k.action}" :role="k.action?'button':null" :tabindex="k.action?0:null" @click="k.action && k.action()" @keydown.enter.prevent="k.action && k.action()" @keydown.space.prevent="k.action && k.action()"><span class="stat-icon" :class="'ic-'+i" aria-hidden="true">{{['▦','◉','⇄','◷'][i]}}</span><small>{{k.label}}</small><strong>{{currentMonth?k.value:'—'}}</strong><span class="stat-sub" v-if="currentMonth && k.sub">{{k.sub}}</span></div>
+</div>
+<section class="alert-board" v-if="isAdmin && page==='网络总览' && currentMonth">
+<div class="heading">
+<div><h2>到期与异常提醒</h2><small v-if="attentionRules.length">全站跨节点实时汇总：已到期 {{customerStats.expired}} · 7 天内到期 {{customerStats.expiring7}} · 流量超额 {{customerStats.exceeded}}</small><small v-else>全站 {{allRules.length}} 条客户规则状态正常，暂无已到期、7 天内到期或超额项。</small></div>
+<div class="actions">
+<button type="button" v-if="customerStats.expired" class="pill-btn danger-soft" @click="openCustomerBoard('rules','expired')">已到期 {{customerStats.expired}}</button>
+<button type="button" v-if="customerStats.expiring7" class="pill-btn warn-soft" @click="openCustomerBoard('rules','expiring7')">7 天内 {{customerStats.expiring7}}</button>
+<button type="button" v-if="customerStats.exceeded" class="pill-btn over-soft" @click="openCustomerBoard('rules','exceeded')">已超额 {{customerStats.exceeded}}</button>
+<button type="button" class="subtle" @click="openCustomerBoard('rules', attentionRules.length?'attention':'all')">客户管理 →</button>
+</div>
+</div>
+<div class="alert-list" v-if="attentionRules.length">
+<div class="alert-row" v-for="item in attentionRules.slice(0,8)" :key="item.key" :class="'tone-'+item.statusKey">
+<div class="alert-main">
+<div class="alert-top">
+<span class="badge" :class="itemBadgeClass(item)">{{itemStatusText(item)}}</span>
+<b>{{item.customerDisplay}}</b>
+<span class="mono alert-port">{{item.nodeRegion}} : {{item.port}}</span>
+<span class="tag exit-tag" v-if="item.exit">出口 {{item.exitName}}</span>
+</div>
+<div class="alert-sub">
+<span class="mono">{{item.target}}</span>
+<span v-if="item.expiresAt" :class="expiryTextClass(item)">{{expiryCountdown(item)}}（{{shortDate(item.expiresAt)}}）</span>
+<span v-if="item.quotaExceeded" class="text-danger">流量 {{volume(item.usedBytes)}} / {{formatQuota(item.quotaBytes)}}</span>
+<span v-if="item.remark">{{item.remark}}</span>
+</div>
+</div>
+<div class="alert-ops">
+<button type="button" class="primary sm-btn" :disabled="busy" @click="openRenewApi([item], item.customerDisplay+' · 端口 '+item.port)">续期</button>
+<button type="button" class="sm-btn" :disabled="busy" @click="jumpToRule(item)">定位</button>
+</div>
+</div>
+</div>
+</section>
 <div class="dashboard overview" v-if="isAdmin && page==='网络总览'">
 <section class="topology"><div class="heading"><div><h2>网络拓扑</h2><small>按入口 → 出口链路分组 · 中心 TCP 探测（15 秒间隔）</small></div><span class="tag">{{topologyGroups.groups.length}} 组链路 · {{nodes.length}} 节点</span></div>
 <div class="topo-bar" v-if="nodes.length">
@@ -163,8 +198,175 @@
 <p v-else class="empty">暂无入口节点。</p>
 </section>
 </div>
-<div class="dashboard users-page" v-if="isAdmin && page==='用户管理'"><section>
-<div class="heading"><div><h2>客户账号与节点分配</h2><small>给客户开通独立登录账号，客户仅可见并管理所分配的节点对；总控仍可查看与管理全部节点</small></div><button type="button" class="primary" :disabled="busy" @click="openUserModal()">＋ 新建用户</button></div>
+<div class="dashboard customer-hub" v-if="isAdmin && page==='客户管理'">
+<div class="subtabs" role="tablist" aria-label="客户管理子视图">
+<button type="button" role="tab" :aria-selected="customerTab==='rules'" :class="{active:customerTab==='rules'}" @click="customerTab='rules'">到期与规则总表<span class="subtab-pill" :class="{danger:customerStats.expired>0}" v-if="customerStats.attentionCount>0">{{customerStats.attentionCount}}</span></button>
+<button type="button" role="tab" :aria-selected="customerTab==='customers'" :class="{active:customerTab==='customers'}" @click="customerTab='customers'">按客户汇总<span class="subtab-count">{{customerSummaries.length}}</span></button>
+<button type="button" role="tab" :aria-selected="customerTab==='accounts'" :class="{active:customerTab==='accounts'}" @click="customerTab='accounts'">客户登录账号<span class="subtab-count">{{users.length}}</span></button>
+</div>
+
+<template v-if="customerTab==='rules'">
+<div class="kpi-strip" role="group" aria-label="按状态快速筛选">
+<button type="button" class="kpi-card tone-danger" :class="{active:custStatusFilter==='expired'}" @click="setCustStatus('expired')"><small>已到期</small><strong>{{customerStats.expired}}</strong><span>需立即续费或清理</span></button>
+<button type="button" class="kpi-card tone-warn" :class="{active:custStatusFilter==='expiring7'}" @click="setCustStatus('expiring7')"><small>7 天内到期</small><strong>{{customerStats.expiring7}}</strong><span>含 3 天内 {{customerStats.expiring3}} 条</span></button>
+<button type="button" class="kpi-card tone-over" :class="{active:custStatusFilter==='quotaAlert'}" @click="setCustStatus('quotaAlert')"><small>流量超额 / 预警</small><strong>{{customerStats.exceeded + customerStats.quotaWarn}}</strong><span>超额 {{customerStats.exceeded}} · ≥80% {{customerStats.quotaWarn}}</span></button>
+<button type="button" class="kpi-card tone-ok" :class="{active:custStatusFilter==='active'}" @click="setCustStatus('active')"><small>正常生效</small><strong>{{customerStats.active}}</strong><span>未过期且未停用</span></button>
+<button type="button" class="kpi-card" :class="{active:custStatusFilter==='all'}" @click="setCustStatus('all')"><small>全站规则</small><strong>{{allRules.length}}</strong><span>{{customerSummaries.length}} 位客户 · {{entries.length}} 个入口</span></button>
+</div>
+<section>
+<div class="heading"><div><h2>全站客户规则与到期明细</h2><small>跨所有入口节点统一检索与快捷续期，操作后直接下发生效（不中断其他端口）</small></div><div class="actions"><button type="button" v-if="custSearch||custStatusFilter!=='all'||custNodeFilter!==''" @click="resetCustFilters">清空筛选</button></div></div>
+<search class="rule-toolbar" aria-label="全局检索客户规则">
+<input type="search" aria-label="全局搜索客户、端口、目标或备注" placeholder="搜索客户名称、端口、目标地址、备注或节点（跨全部节点）" v-model="custSearch" @input="custPage=1" autocorrect="off" autocapitalize="none" spellcheck="false">
+<select aria-label="规则状态筛选" v-model="custStatusFilter" @change="custPage=1">
+<option value="all">全部状态</option>
+<option value="attention">需关注（已到期 + 7天内 + 超额）</option>
+<option value="expired">仅看已到期</option>
+<option value="expiring3">仅看 3 天内到期</option>
+<option value="expiring7">仅看 7 天内到期</option>
+<option value="expiring30">仅看 30 天内到期</option>
+<option value="permanent">仅看长期有效</option>
+<option value="exceeded">仅看流量已超额</option>
+<option value="quotaAlert">流量超额或 ≥80%</option>
+<option value="disabled">仅看手动禁用</option>
+<option value="active">仅看正常生效</option>
+</select>
+<select aria-label="按入口节点筛选" v-model="custNodeFilter" @change="custPage=1">
+<option value="">全部入口节点</option>
+<option v-for="n in entries" :key="n.id" :value="n.id">{{n.region||n.id}} · {{n.id}}</option>
+</select>
+<select aria-label="每页显示条数" v-model.number="custPageSize" @change="custPage=1"><option :value="10">每页 10 条</option><option :value="20">每页 20 条</option><option :value="50">每页 50 条</option><option :value="100">每页 100 条</option></select>
+</search>
+<div class="bulkbar" v-if="allRules.length">
+<label><input type="checkbox" :checked="filteredAllRules.length>0 && custFilteredSelectedCount===filteredAllRules.length" :indeterminate="custFilteredSelectedCount>0 && custFilteredSelectedCount<filteredAllRules.length" @change="toggleSelectCustFiltered($event.target.checked)">{{(custSearch.trim()||custStatusFilter!=='all'||custNodeFilter)?'全选筛选结果':'全选全部'}}</label>
+<small>已选 {{custSelectedKeys.size}} / {{filteredAllRules.length}} 条</small>
+<button type="button" class="primary" :disabled="busy||!custSelectedKeys.size" @click="openRenewApi(selectedCustItems, '已选 '+selectedCustItems.length+' 条规则')">批量续期</button>
+<button type="button" :disabled="busy||!custSelectedKeys.size" @click="runBatchRuleAction('enable', selectedCustItems)">批量启用</button>
+<button type="button" :disabled="busy||!custSelectedKeys.size" @click="runBatchRuleAction('disable', selectedCustItems)">批量禁用</button>
+<button type="button" class="danger" :disabled="busy||!custSelectedKeys.size" @click="runBatchRuleAction('delete', selectedCustItems)">批量删除</button>
+</div>
+<nav class="pager" aria-label="全站规则分页（顶部）" v-if="filteredAllRules.length>custPageSize"><small>显示第 {{custRangeStart}}–{{custRangeEnd}} 条，共 {{filteredAllRules.length}} 条（第 {{safeCustPage}} / {{totalCustPages}} 页）</small><div class="pager-controls"><button type="button" :disabled="safeCustPage<=1" @click="custPage=1">首页</button><button type="button" :disabled="safeCustPage<=1" @click="custPage=safeCustPage-1">上一页</button><button type="button" :disabled="safeCustPage>=totalCustPages" @click="custPage=safeCustPage+1">下一页</button><button type="button" :disabled="safeCustPage>=totalCustPages" @click="custPage=totalCustPages">末页</button></div></nav>
+<div class="table-scroll cust-table-wrap" tabindex="0" role="region" aria-label="全站客户规则表" v-if="pagedAllRules.length">
+<table class="cust-table">
+<thead><tr>
+<th scope="col" class="col-check"><span class="sr-only">选择</span></th>
+<th scope="col" :aria-sort="custSort==='customer'?(custSortDesc?'descending':'ascending'):null"><button type="button" class="sort-btn" aria-description="可排序" @click="sortCustRules('customer')">客户 / 备注 <span aria-hidden="true">{{custSort==='customer'?(custSortDesc?'↓':'↑'):'↕'}}</span></button></th>
+<th scope="col" :aria-sort="custSort==='node'?(custSortDesc?'descending':'ascending'):null"><button type="button" class="sort-btn" aria-description="可排序" @click="sortCustRules('node')">入口节点 / 端口 <span aria-hidden="true">{{custSort==='node'?(custSortDesc?'↓':'↑'):'↕'}}</span></button></th>
+<th scope="col">目标地址</th>
+<th scope="col" :aria-sort="custSort==='expiry'?(custSortDesc?'descending':'ascending'):null"><button type="button" class="sort-btn" aria-description="可排序" @click="sortCustRules('expiry')">状态 / 到期倒计时 <span aria-hidden="true">{{custSort==='expiry'?(custSortDesc?'↓':'↑'):'↕'}}</span></button></th>
+<th scope="col" :aria-sort="custSort==='usage'?(custSortDesc?'descending':'ascending'):null"><button type="button" class="sort-btn" aria-description="可排序" @click="sortCustRules('usage')">本月流量 / 限额 <span aria-hidden="true">{{custSort==='usage'?(custSortDesc?'↓':'↑'):'↕'}}</span></button></th>
+<th scope="col">快捷操作</th>
+</tr></thead>
+<tbody>
+<tr v-for="item in pagedAllRules" :key="item.key" :class="{'row-expired':item.expired,'row-warn':item.expiring3||item.quotaExceeded}">
+<td data-label="选择" class="col-check"><label class="pick-rule"><input type="checkbox" :aria-label="'选择 '+item.customerDisplay+' 端口 '+item.port" :checked="custSelectedKeys.has(item.key)" @change="toggleCustKey(item.key,$event.target.checked)"></label></td>
+<td data-label="客户 / 备注">
+<button type="button" class="link cust-name-btn" @click="custSearch=item.customer;custPage=1" :title="item.customer?'点击仅看该客户规则':'未填写客户名称'"><b>{{item.customerDisplay}}</b></button>
+<small v-if="item.remark">{{item.remark}}</small>
+</td>
+<td data-label="入口节点 / 端口">
+<b>{{item.nodeRegion}}</b> <span class="mono">:{{item.port}}</span>
+<small>{{item.nodeId}} · 出口 {{item.exitName}}<template v-if="item.udp"> · UDP</template></small>
+</td>
+<td data-label="目标地址" class="mono">{{item.target}}</td>
+<td data-label="状态 / 到期倒计时">
+<div class="status-stack">
+<span class="badge" :class="itemBadgeClass(item)">{{itemStatusText(item)}}</span>
+<small :class="expiryTextClass(item)">{{expiryCountdown(item)}}<template v-if="item.expiresAt"> · {{shortDate(item.expiresAt)}}</template></small>
+</div>
+</td>
+<td data-label="本月流量 / 限额">
+<div class="usage-stack">
+<span v-if="item.quotaBytes>0" class="quota-bar"><span class="quota-track"><span class="quota-fill" :class="quotaTone(item.usedBytes,item.quotaBytes,item.quotaExceeded)" :style="{width:quotaPercent(item.usedBytes,item.quotaBytes)+'%'}"></span></span>{{volume(item.usedBytes)}} / {{formatQuota(item.quotaBytes)}}</span>
+<span v-else>{{item.usedBytes>0?volume(item.usedBytes):'0 B'}}</span>
+<small v-if="item.rateBps>0">限速 {{formatRate(item.rateBps)}}</small>
+</div>
+</td>
+<td data-label="快捷操作">
+<div class="user-actions">
+<button type="button" class="primary" :disabled="busy" @click="openRenewApi([item], item.customerDisplay+' · '+item.nodeRegion+':'+item.port)">续期</button>
+<button type="button" :disabled="busy" @click="runBatchRuleAction(item.disabled?'enable':'disable',[item])">{{item.disabled?'启用':'禁用'}}</button>
+<button type="button" :disabled="busy" @click="jumpToRule(item)">定位</button>
+</div>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<p v-else class="empty">{{allRules.length?'没有匹配的规则，请调整筛选条件或清空搜索。':'暂无已同步的转发规则。'}}</p>
+<nav class="pager" aria-label="全站规则分页（底部）" v-if="filteredAllRules.length>custPageSize"><small>第 {{safeCustPage}} / {{totalCustPages}} 页 · 共 {{filteredAllRules.length}} 条</small><div class="pager-controls"><button type="button" :disabled="safeCustPage<=1" @click="custPage=1">首页</button><button type="button" :disabled="safeCustPage<=1" @click="custPage=safeCustPage-1">上一页</button><button type="button" :disabled="safeCustPage>=totalCustPages" @click="custPage=safeCustPage+1">下一页</button><button type="button" :disabled="safeCustPage>=totalCustPages" @click="custPage=totalCustPages">末页</button></div></nav>
+</section>
+</template>
+
+<template v-else-if="customerTab==='customers'">
+<section>
+<div class="heading"><div><h2>客户台账（按客户名称自动归档）</h2><small>自动聚合同一客户分布在全部入口节点上的规则、到期状态与本月流量</small></div></div>
+<search class="rule-toolbar" aria-label="搜索与筛选客户台账">
+<input type="search" aria-label="搜索客户名称、节点或端口" placeholder="搜索客户名称、备注、节点名或端口" v-model="ledgerSearch" @input="ledgerPage=1" autocorrect="off" autocapitalize="none" spellcheck="false">
+<select aria-label="客户状态筛选" v-model="ledgerFilter" @change="ledgerPage=1">
+<option value="all">全部客户</option>
+<option value="expired">有已到期规则</option>
+<option value="expiring7">有 7 天内到期规则</option>
+<option value="exceeded">有流量超额规则</option>
+<option value="unnamed">仅看未命名规则</option>
+</select>
+<select aria-label="客户排序" v-model="ledgerSort" @change="ledgerPage=1">
+<option value="urgent">按紧急度排序（到期优先）</option>
+<option value="usage">按本月总流量排序</option>
+<option value="rules">按规则数量排序</option>
+<option value="name">按客户名称排序</option>
+</select>
+<select aria-label="每页客户数" v-model.number="ledgerPageSize" @change="ledgerPage=1"><option :value="10">每页 10 位</option><option :value="20">每页 20 位</option><option :value="50">每页 50 位</option></select>
+</search>
+<div class="ledger-list" v-if="pagedCustomerSummaries.length">
+<article class="ledger-card" v-for="c in pagedCustomerSummaries" :key="c.name" :class="{'ledger-expired':c.expired>0,'ledger-warn':!c.expired&&(c.expiring3>0||c.exceeded>0)}">
+<div class="ledger-head">
+<div class="ledger-title">
+<span class="ledger-avatar" aria-hidden="true">{{c.isUnnamed?'?':c.name.slice(0,1).toUpperCase()}}</span>
+<div>
+<div class="ledger-name-row">
+<b>{{c.name}}</b>
+<span class="tag" v-if="c.linkedUser">登录账号：{{c.linkedUser.username}}</span>
+<span class="badge over" v-if="c.expired>0">已到期 {{c.expired}}</span>
+<span class="badge off" v-else-if="c.expiring7>0">7天内到期 {{c.expiring7}}</span>
+<span class="badge over" v-if="c.exceeded>0">超额 {{c.exceeded}}</span>
+<span class="badge" v-if="c.expired===0 && c.expiring7===0 && c.exceeded===0">状态正常</span>
+</div>
+<small>共 {{c.total}} 条规则（运行 {{c.active}}<template v-if="c.disabled"> · 禁用 {{c.disabled}}</template>）· 分布节点：{{c.nodes.join('、')}} · 本月流量 {{volume(c.usedBytes)}}<template v-if="c.earliestItem"> · 最近到期：{{expiryCountdown(c.earliestItem)}}</template></small>
+</div>
+</div>
+<div class="ledger-actions">
+<button type="button" class="primary" :disabled="busy" @click="openRenewCustomer(c)">一键续期</button>
+<button type="button" @click="toggleLedgerExpand(c.name)">{{expandedCustomers.has(c.name)?'收起明细':'展开明细 ('+c.total+')'}}</button>
+<button type="button" v-if="!c.isUnnamed" @click="viewCustomerBills(c.name)">看账单</button>
+</div>
+</div>
+<div class="ledger-rules" v-if="expandedCustomers.has(c.name)">
+<div class="table-scroll" tabindex="0" role="region" :aria-label="c.name+' 规则明细'">
+<table class="cust-table compact">
+<thead><tr><th>入口节点 / 端口</th><th>目标地址</th><th>状态 / 倒计时</th><th>本月流量 / 限额</th><th>备注</th><th>操作</th></tr></thead>
+<tbody>
+<tr v-for="item in c.rules" :key="item.key" :class="{'row-expired':item.expired,'row-warn':item.expiring3||item.quotaExceeded}">
+<td data-label="入口节点 / 端口"><b>{{item.nodeRegion}}</b> <span class="mono">:{{item.port}}</span><small>出口 {{item.exitName}}</small></td>
+<td data-label="目标地址" class="mono">{{item.target}}</td>
+<td data-label="状态 / 倒计时"><span class="badge" :class="itemBadgeClass(item)">{{itemStatusText(item)}}</span> <small :class="expiryTextClass(item)">{{expiryCountdown(item)}}</small></td>
+<td data-label="本月流量 / 限额">{{volume(item.usedBytes)}}<template v-if="item.quotaBytes>0"> / {{formatQuota(item.quotaBytes)}}</template></td>
+<td data-label="备注"><small>{{item.remark||'—'}}</small></td>
+<td data-label="操作"><div class="user-actions"><button type="button" class="primary" :disabled="busy" @click="openRenewApi([item], c.name+' · '+item.nodeRegion+':'+item.port)">续期</button><button type="button" :disabled="busy" @click="jumpToRule(item)">定位</button></div></td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+</article>
+</div>
+<p v-else class="empty">{{customerSummaries.length?'没有匹配的客户，请调整搜索关键词或筛选条件。':'暂无客户规则数据。'}}</p>
+<nav class="pager" aria-label="客户台账分页" v-if="filteredCustomerSummaries.length>ledgerPageSize"><small>第 {{safeLedgerPage}} / {{totalLedgerPages}} 页 · 共 {{filteredCustomerSummaries.length}} 位客户</small><div class="pager-controls"><button type="button" :disabled="safeLedgerPage<=1" @click="ledgerPage=1">首页</button><button type="button" :disabled="safeLedgerPage<=1" @click="ledgerPage=safeLedgerPage-1">上一页</button><button type="button" :disabled="safeLedgerPage>=totalLedgerPages" @click="ledgerPage=safeLedgerPage+1">下一页</button><button type="button" :disabled="safeLedgerPage>=totalLedgerPages" @click="ledgerPage=totalLedgerPages">末页</button></div></nav>
+</section>
+</template>
+
+<template v-else>
+<section class="users-page">
+<div class="heading"><div><h2>客户登录账号与节点分配</h2><small>给客户开通独立登录账号，客户仅可见并管理所分配的节点对；总控仍可查看与管理全部节点</small></div><button type="button" class="primary" :disabled="busy" @click="openUserModal()">＋ 新建用户</button></div>
 <search class="rule-toolbar" aria-label="搜索客户账号" v-if="users.length">
 <input type="search" aria-label="搜索用户" placeholder="搜索登录账号、备注或已分配节点" v-model="userSearch" @input="userPage=1" autocorrect="off" autocapitalize="none" spellcheck="false">
 <select aria-label="用户每页显示条数" v-model.number="userPageSize" @change="userPage=1"><option :value="10">每页 10 条</option><option :value="20">每页 20 条</option><option :value="50">每页 50 条</option></select>
@@ -179,23 +381,82 @@
 </tr></tbody></table></div>
 <p v-else class="empty">{{users.length?'没有匹配的客户账号，请清空搜索关键词。':'暂未创建客户账号，点击右上角「＋ 新建用户」即可开户并分配节点对。'}}</p>
 <nav class="pager" aria-label="用户分页（底部）" v-if="filteredUsers.length>userPageSize"><small>第 {{safeUserPage}} / {{totalUserPages}} 页 · 共 {{filteredUsers.length}} 条</small><div class="pager-controls"><button type="button" :disabled="safeUserPage<=1" @click="userPage=1">首页</button><button type="button" :disabled="safeUserPage<=1" @click="userPage=safeUserPage-1">上一页</button><button type="button" :disabled="safeUserPage>=totalUserPages" @click="userPage=safeUserPage+1">下一页</button><button type="button" :disabled="safeUserPage>=totalUserPages" @click="userPage=totalUserPages">末页</button></div></nav>
-</section></div>
+</section>
+</template>
+</div>
 <main class="rules-page" v-if="page==='转发规则'"><article>
 <section class="node-bar"><label>入口节点 A<select :value="id" :disabled="busy||!entries.length" @change="select(entries.find(n=>n.id===$event.target.value));$event.target.value=id"><option v-for="n in entries" :key="n.id" :value="n.id">{{n.region||n.id}} · {{n.id}}</option></select></label><template v-if="node"><span class="state">{{node.online?'在线':'离线'}} · {{status}}</span><small v-if="isAdmin">出口 B　{{node.status.b||'尚未上报'}}</small><small>最近联系　{{date(node.status.seen)}}</small></template></section>
 <section v-if="!node">{{isAdmin?'暂无入口节点，请先接入 A。':'暂无已分配的入口节点，请联系管理员。'}}</section><template v-else>
 <p class="error" v-if="node.status.error">{{node.status.error}}</p>
-<p v-if="!form" class="empty">等待该入口节点首次同步映射。</p><section v-if="form"><div class="heading"><div><h2>端口映射</h2><small>共 {{form.rules.length}} 条规则 · 最多支持 2048 条</small></div><div class="actions"><button type="button" :disabled="busy" @click="openRuleModal()">＋ 添加映射</button><button type="button" class="primary" :disabled="busy||!dirty" @click="publish">发布配置</button></div></div><form @submit.prevent="publish" novalidate><fieldset :disabled="busy" style="border:0;padding:0">
+<p v-if="!form" class="empty">等待该入口节点首次同步映射。</p><section v-if="form"><div class="heading"><div><h2>端口映射</h2><small>共 {{form.rules.length}} 条规则 · 最多支持 2048 条</small></div><div class="actions"><div class="view-switch" role="group" aria-label="列表视图切换"><button type="button" :class="{active:ruleView==='table'}" :aria-pressed="ruleView==='table'" @click="setRuleView('table')">紧凑表格</button><button type="button" :class="{active:ruleView==='card'}" :aria-pressed="ruleView==='card'" @click="setRuleView('card')">卡片编辑</button></div><button type="button" :disabled="busy" @click="openRuleModal()">＋ 添加映射</button><button type="button" class="primary" :disabled="busy||!dirty" @click="publish">发布配置</button></div></div><form @submit.prevent="publish" novalidate><fieldset :disabled="busy" style="border:0;padding:0">
 <p class="hint">修改仅写入当前节点草稿，发布后生效（只变更修改的映射，不中断其他正常端口的连接）。流量上限按自然月（北京时间）累计上下行，超额自动停用并断开连接；限速按单条映射共享。</p>
 <p class="hint" v-if="node && !node.status.trafficPolicy">提示：当前入口节点尚未升级到 v1.4.0+，升级节点程序后即可启用「本月限额」与「限速」配置。</p>
-<search class="rule-toolbar" aria-label="搜索规则"><input type="search" aria-label="搜索规则" placeholder="搜索端口、目标地址、客户名称或备注" v-model="ruleSearch" @input="rulePage=1" autocorrect="off" autocapitalize="none" spellcheck="false"><select aria-label="每页显示条数" v-model.number="rulePageSize" @change="rulePage=1"><option :value="10">每页 10 条</option><option :value="20">每页 20 条</option><option :value="50">每页 50 条</option><option :value="100">每页 100 条</option></select></search>
-<div class="bulkbar"><label><input type="checkbox" :checked="filteredRules.length>0 && filteredSelectedCount===filteredRules.length" :indeterminate="filteredSelectedCount>0 && filteredSelectedCount<filteredRules.length" @change="toggleSelectFiltered($event.target.checked)">{{ruleSearch.trim()?'全选筛选结果':'全选全部'}}</label><small>已选 {{selected.size}} / {{form.rules.length}}<template v-if="ruleSearch.trim()">（匹配 {{filteredRules.length}} 条）</template></small>
+<search class="rule-toolbar" aria-label="搜索与筛选规则"><input type="search" aria-label="搜索规则" placeholder="搜索端口、目标地址、客户名称或备注" v-model="ruleSearch" @input="rulePage=1" autocorrect="off" autocapitalize="none" spellcheck="false">
+<select aria-label="按规则状态筛选" v-model="ruleStatusFilter" @change="rulePage=1"><option value="all">全部状态</option><option value="attention">已到期 / 7天内 / 超额</option><option value="expired">仅看已到期</option><option value="expiring7">仅看 7 天内到期</option><option value="exceeded">仅看已超额</option><option value="disabled">仅看已禁用</option><option value="active">仅看正常启用</option></select>
+<select aria-label="规则排序" v-model="ruleSort" @change="rulePage=1"><option value="default">默认顺序</option><option value="expiry">到期时间优先</option><option value="customer">按客户名称</option><option value="port">按入口端口</option><option value="usage">按本月流量</option></select>
+<select aria-label="每页显示条数" v-model.number="rulePageSize" @change="rulePage=1"><option :value="10">每页 10 条</option><option :value="20">每页 20 条</option><option :value="50">每页 50 条</option><option :value="100">每页 100 条</option></select></search>
+<div class="bulkbar"><label><input type="checkbox" :checked="filteredRules.length>0 && filteredSelectedCount===filteredRules.length" :indeterminate="filteredSelectedCount>0 && filteredSelectedCount<filteredRules.length" @change="toggleSelectFiltered($event.target.checked)">{{(ruleSearch.trim()||ruleStatusFilter!=='all')?'全选筛选结果':'全选全部'}}</label><small>已选 {{selected.size}} / {{form.rules.length}}<template v-if="ruleSearch.trim()||ruleStatusFilter!=='all'">（匹配 {{filteredRules.length}} 条）</template></small>
 <button type="button" @click="openImport">导入</button><button type="button" :disabled="!form.rules.length" @click="exportRules">{{selected.size?'导出所选':'导出全部'}}</button>
+<button type="button" :disabled="!selected.size||!node.status.portPolicy" @click="openRenewDraft([...selected], '已选 '+selected.size+' 条草稿规则')">批量续期</button>
 <button type="button" :disabled="!selected.size||!node.status.portPolicy" @click="bulk('enable')">启用</button><button type="button" :disabled="!selected.size||!node.status.portPolicy" @click="bulk('disable')">关闭</button><button type="button" class="danger" :disabled="!selected.size" @click="bulk('delete')">删除</button></div>
 <p v-if="batchMsg" role="status" class="hint">{{batchMsg}}</p>
 <nav class="pager" aria-label="规则分页（顶部）" v-if="filteredRules.length>rulePageSize"><small>显示第 {{ruleRangeStart}}–{{ruleRangeEnd}} 条，共 {{filteredRules.length}} 条（第 {{safeRulePage}} / {{totalRulePages}} 页）</small><div class="pager-controls"><button type="button" :disabled="safeRulePage<=1" @click="rulePage=1">首页</button><button type="button" :disabled="safeRulePage<=1" @click="rulePage=safeRulePage-1">上一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=safeRulePage+1">下一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=totalRulePages">末页</button></div></nav>
-<p v-if="!filteredRules.length" class="empty">{{form.rules.length?'没有匹配的规则，请清空搜索关键词。':'暂无端口映射，点击「＋ 添加映射」或「导入」添加。'}}</p>
-<div class="rule-card" v-for="r in pagedRules" :key="id+':'+ruleKey(r)">
-<div class="rule-head"><label class="pick-rule"><input type="checkbox" :aria-label="'选择端口 '+(r.port||'待设置')" :checked="selected.has(r)" @change="$event.target.checked?selected.add(r):selected.delete(r)"></label><b>#{{ruleIndex(r)+1}} · 端口 {{r.port||'待设置'}}</b><span class="badge" :class="ruleBadgeClass(r)">{{ruleState(r)}}</span><div class="rule-head-actions"><button type="button" @click="openRuleModal(r)">编辑</button><button type="button" @click="removeRule(r)">移除</button></div></div>
+<p v-if="!filteredRules.length" class="empty">{{form.rules.length?'没有匹配的规则，请调整筛选条件或清空搜索关键词。':'暂无端口映射，点击「＋ 添加映射」或「导入」添加。'}}</p>
+<div class="table-scroll rules-table-wrap" tabindex="0" role="region" aria-label="端口映射列表" v-else-if="ruleView==='table'">
+<table class="rules-table">
+<thead><tr>
+<th scope="col" class="col-check"><span class="sr-only">选择</span></th>
+<th scope="col">端口</th>
+<th scope="col">目标地址 / 出口</th>
+<th scope="col">客户 / 备注</th>
+<th scope="col">状态 / 到期</th>
+<th scope="col">本月流量 / 限速</th>
+<th scope="col">操作</th>
+</tr></thead>
+<tbody>
+<tr v-for="r in pagedRules" :key="id+':'+ruleKey(r)" :class="{'row-expired':r.expiresAt&&Date.parse(r.expiresAt)<=now,'row-warn':isRuleSoonOrOver(r)}" @dblclick="onRuleRowDblClick($event,r)">
+<td data-label="选择" class="col-check"><label class="pick-rule"><input type="checkbox" :aria-label="'选择端口 '+(r.port||'待设置')" :checked="selected.has(r)" @change="$event.target.checked?selected.add(r):selected.delete(r)"></label></td>
+<td data-label="端口">
+<div class="rt-port"><b class="mono">{{r.port||'待设置'}}</b><span class="rt-idx">#{{ruleIndex(r)+1}}</span><span class="tag rt-udp" v-if="r.udp">UDP</span></div>
+</td>
+<td data-label="目标地址 / 出口">
+<div class="rt-target mono" :title="r.target">{{r.target}}</div>
+<small v-if="r.exit || node.extraExits?.length"><span class="tag exit-tag rt-exit" v-if="r.exit">出口 {{exitLabel(node,r.exit)}}</span><span v-else>默认出口（{{exitLabel(node,node.peer)}}）</span></small>
+</td>
+<td data-label="客户 / 备注">
+<div class="rt-cust">
+<b v-if="r.customer" :title="r.customer">{{r.customer}}</b><span v-else class="rt-muted">未填客户</span>
+<small v-if="r.remark" class="rt-remark" :title="r.remark">{{r.remark}}</small>
+</div>
+</td>
+<td data-label="状态 / 到期">
+<div class="status-stack">
+<span class="badge" :class="ruleBadgeClass(r)">{{ruleState(r)}}</span>
+<small :class="ruleExpiryTextClass(r)">{{r.expiresAt?(formatRemainFromIso(r.expiresAt)+' · '+shortDate(r.expiresAt)):'长期有效'}}</small>
+</div>
+</td>
+<td data-label="本月流量 / 限速">
+<div class="usage-stack">
+<span v-if="r.quotaBytes>0" class="quota-bar"><span class="quota-track"><span class="quota-fill" :class="quotaTone(portUsedBytes(node,r.port),r.quotaBytes,isQuotaExceeded(node,r))" :style="{width:quotaPercent(portUsedBytes(node,r.port),r.quotaBytes)+'%'}"></span></span>{{volume(portUsedBytes(node,r.port))}} / {{formatQuota(r.quotaBytes)}}</span>
+<span v-else>{{portUsedBytes(node,r.port)>0?volume(portUsedBytes(node,r.port)):'0 B'}}</span>
+<small v-if="r.rateBps>0">限速 {{formatRate(r.rateBps)}}</small>
+</div>
+</td>
+<td data-label="操作">
+<div class="user-actions rt-actions">
+<button type="button" v-if="node.status.portPolicy" @click="openRenewDraft([r], '端口 '+(r.port||'待设置'))">续期</button>
+<button type="button" @click="openRuleModal(r)">编辑</button>
+<button type="button" v-if="node.status.portPolicy" @click="r.disabled=!r.disabled">{{r.disabled?'启用':'停用'}}</button>
+<button type="button" class="danger" @click="removeRule(r)">移除</button>
+</div>
+</td>
+</tr>
+</tbody>
+</table>
+</div>
+<template v-else>
+<div class="rule-card" v-for="r in pagedRules" :key="id+':'+ruleKey(r)" :class="{'card-expired':r.expiresAt&&Date.parse(r.expiresAt)<=now}">
+<div class="rule-head"><label class="pick-rule"><input type="checkbox" :aria-label="'选择端口 '+(r.port||'待设置')" :checked="selected.has(r)" @change="$event.target.checked?selected.add(r):selected.delete(r)"></label><b>#{{ruleIndex(r)+1}} · 端口 {{r.port||'待设置'}}</b><span class="badge" :class="ruleBadgeClass(r)">{{ruleState(r)}}</span><span class="tag" :class="ruleExpiryTagClass(r)" v-if="r.expiresAt">{{formatRemainFromIso(r.expiresAt)}}</span><div class="rule-head-actions"><button type="button" v-if="node.status.portPolicy" @click="openRenewDraft([r], '端口 '+(r.port||'待设置'))">续期</button><button type="button" @click="openRuleModal(r)">编辑</button><button type="button" @click="removeRule(r)">移除</button></div></div>
 <div class="rule-meta" v-if="r.exit || r.quotaBytes>0 || r.rateBps>0 || portUsedBytes(node,r.port)>0">
 <span class="tag exit-tag" v-if="r.exit">出口 {{exitLabel(node,r.exit)}}</span>
 <span class="quota-bar" v-if="r.quotaBytes>0"><span class="quota-track"><span class="quota-fill" :class="quotaTone(portUsedBytes(node,r.port),r.quotaBytes,isQuotaExceeded(node,r))" :style="{width:quotaPercent(portUsedBytes(node,r.port),r.quotaBytes)+'%'}"></span></span>本月 {{volume(portUsedBytes(node,r.port))}} / {{formatQuota(r.quotaBytes)}}</span>
@@ -209,10 +470,11 @@
 <label>到期时间 · 本地时间<input aria-label="到期时间" type="datetime-local" :value="localDate(r.expiresAt)" @input="setExpiry(r,$event.target.value)" :disabled="!node.status.portPolicy"></label>
 <label>本月限额 (GiB)<input type="number" min="0" max="1048576" step="any" inputmode="decimal" v-model.trim="r._quotaGiB" @input="syncRuleLimits(r)" :disabled="!node.status.trafficPolicy" placeholder="不限"></label>
 <label>限速 (Mbps)<input type="number" min="0" max="1000000" step="any" inputmode="decimal" v-model.trim="r._rateMbps" @input="syncRuleLimits(r)" :disabled="!node.status.trafficPolicy" placeholder="不限"></label>
-<label>客户名称<input maxlength="100" v-model.trim="r.customer" placeholder="选填"></label>
+<label>客户名称<input maxlength="100" list="customer-suggestions" v-model.trim="r.customer" placeholder="选填"></label>
 <label class="span-wide">备注<input maxlength="500" v-model="r.remark" placeholder="选填，如用途或续费说明"></label>
 </div>
 <div class="toggles"><label><input type="checkbox" v-model="r.udp"> UDP 转发</label><label><input type="checkbox" v-model="r.disabled" :disabled="!node.status.portPolicy"> 禁用此映射</label><small>{{r.expiresAt?'到期 '+date(r.expiresAt):'长期有效'}}</small></div></div>
+</template>
 <nav class="pager" aria-label="规则分页（底部）" v-if="filteredRules.length>rulePageSize"><small>第 {{safeRulePage}} / {{totalRulePages}} 页 · 共 {{filteredRules.length}} 条</small><div class="pager-controls"><button type="button" :disabled="safeRulePage<=1" @click="rulePage=1">首页</button><button type="button" :disabled="safeRulePage<=1" @click="rulePage=safeRulePage-1">上一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=safeRulePage+1">下一页</button><button type="button" :disabled="safeRulePage>=totalRulePages" @click="rulePage=totalRulePages">末页</button></div></nav>
 <button type="button" @click="openRuleModal()">＋ 添加映射</button>
 <h3>节点 UDP 设置</h3><div class="pair"><label>公网通告 IP<input v-model.trim="form.ip" :disabled="!isAdmin"></label><label>UDP 端口范围<input v-model.trim="form.ports" required :disabled="!isAdmin"></label></div>
@@ -231,8 +493,8 @@
 <label class="full-row" v-if="node?.extraExits?.length || ruleDraft.exit">出口线路<select v-model="ruleDraft.exit" :disabled="!node?.status?.multiExitPolicy"><option value="">默认出口（{{exitLabel(node,node?.peer)}}）</option><option v-for="ex in node?.extraExits||[]" :key="ex.id" :value="ex.id">{{ex.region||ex.id}} · {{ex.id}}</option></select><span class="field-hint">选择该端口映射走哪台出口 server，默认走主出口</span></label>
 <label>本月流量上限 (GiB)<input type="number" min="0" max="1048576" step="any" inputmode="decimal" v-model.trim="ruleDraft.quotaGiB" :disabled="!node?.status?.trafficPolicy" placeholder="留空或 0 不限"><span class="field-hint">1 GiB = 1024 MiB，自然月重置</span></label>
 <label>限速 (Mbps)<input type="number" min="0" max="1000000" step="any" inputmode="decimal" v-model.trim="ruleDraft.rateMbps" :disabled="!node?.status?.trafficPolicy" placeholder="留空或 0 不限"><span class="field-hint">{{ratePreview(ruleDraft.rateMbps)}}</span></label>
-<label>到期时间 · 本地时间<input type="datetime-local" v-model="ruleDraft.expiresLocal" :disabled="!node?.status?.portPolicy"></label>
-<label>客户名称<input maxlength="100" v-model.trim="ruleDraft.customer" placeholder="选填"></label>
+<label>到期时间 · 本地时间<input type="datetime-local" v-model="ruleDraft.expiresLocal" :disabled="!node?.status?.portPolicy"><div class="quick-days" v-if="node?.status?.portPolicy"><button type="button" @click="bumpRuleDraftDays(7)">+7天</button><button type="button" @click="bumpRuleDraftDays(30)">+30天</button><button type="button" @click="bumpRuleDraftDays(90)">+90天</button><button type="button" @click="bumpRuleDraftDays(365)">+1年</button><button type="button" @click="ruleDraft.expiresLocal=''">长期</button></div></label>
+<label>客户名称<input maxlength="100" list="customer-suggestions" v-model.trim="ruleDraft.customer" placeholder="选填，可从已有客户联想"></label>
 <label class="full-row">备注<input maxlength="500" v-model="ruleDraft.remark" placeholder="选填，如用途或续费说明"></label>
 </div>
 <div class="dialog-toggles">
@@ -353,12 +615,44 @@
 <div class="dialog-actions"><button type="button" :disabled="busy" @click="$refs.migrateDialog.close()">取消</button><button type="submit" class="primary" :disabled="busy">生成迁移安装命令</button></div>
 </form></dialog>
 <dialog ref="dialog" aria-labelledby="reg-title" @close="token=''"><h2 id="reg-title">接入节点</h2><form v-if="!token" @submit.prevent="register"><label>节点角色<select v-model="newRole"><option value="A">A · 入口</option><option value="B">B · 出口</option></select></label><label>节点标识<input required pattern="[a-zA-Z0-9_\-]{1,64}" v-model="newID" autocorrect="off" autocapitalize="none" spellcheck="false"></label><label>区域名称<input maxlength="80" v-model="region"></label><button type="submit" class="primary" :disabled="busy">创建节点</button></form>
-<template v-else><p>将以下三行加入对应节点的配置。密钥仅显示一次。</p><pre>{{credentials}}</pre></template><p class="error">{{regError}}</p><button type="button" @click="$refs.dialog.close()" :disabled="busy">关闭</button></dialog></div>
+<template v-else><p>将以下三行加入对应节点的配置。密钥仅显示一次。</p><pre>{{credentials}}</pre></template><p class="error">{{regError}}</p><button type="button" @click="$refs.dialog.close()" :disabled="busy">关闭</button></dialog>
+<dialog ref="renewDialog" class="rule-dialog" aria-labelledby="renew-title" @close="renewError=''">
+<h2 id="renew-title">快捷续期：{{renewState.title}}</h2>
+<p class="hint" v-if="renewState.mode==='api'">确认后将直接保存并发布至涉及的入口节点，约 5 秒内生效，不中断其他端口连接。</p>
+<p class="hint" v-else>确认后将写入当前节点草稿，随后点击「发布配置」生效。</p>
+<form @submit.prevent="submitRenew" novalidate>
+<fieldset class="exit-section" v-if="renewState.scopeChoices" style="margin-top:10px"><legend>续期范围</legend>
+<label class="check-inline" style="margin-top:6px"><input type="radio" value="urgent" v-model="renewState.scope"> 仅续期已到期 / 7 天内到期的规则（{{renewState.urgentItems.length}} 条）</label>
+<label class="check-inline" style="margin-top:6px"><input type="radio" value="all" v-model="renewState.scope"> 续期该客户名下全部规则（{{renewState.allItems.length}} 条）</label>
+</fieldset>
+<div class="renew-presets" role="group" aria-label="快捷续期时长">
+<button type="button" v-for="d in [7,30,90,180,365]" :key="d" :class="{primary:renewState.kind==='days'&&renewState.days===d}" @click="renewState.kind='days';renewState.days=d">+{{d===365?'1 年':d+' 天'}}</button>
+<button type="button" :class="{primary:renewState.kind==='custom'}" @click="renewState.kind='custom'">自定义时间</button>
+<button type="button" :class="{primary:renewState.kind==='permanent'}" @click="renewState.kind='permanent'">设为长期</button>
+</div>
+<div class="dialog-grid" style="margin-top:12px" v-if="renewState.kind==='days'">
+<label>延长天数 *<input type="number" min="1" max="3650" required autofocus v-model.number="renewState.days"></label>
+<label>起算基准<select v-model="renewState.fromNow"><option :value="false">智能顺延（已到期从现在算，未到期顺延）</option><option :value="true">统一从当前时间起算</option></select></label>
+</div>
+<label v-if="renewState.kind==='custom'" style="margin-top:12px">新的到期时间（本地时间）*<input type="datetime-local" required autofocus v-model="renewState.customLocal"></label>
+<label class="check-inline"><input type="checkbox" v-model="renewState.enableOnRenew"> 续期后自动解除「手动禁用」状态</label>
+<div class="renew-preview" v-if="renewPreviewText">{{renewPreviewText}}</div>
+<p v-if="renewError" role="alert" class="error">{{renewError}}</p>
+<div class="dialog-actions">
+<button type="button" :disabled="busy" @click="$refs.renewDialog.close()">取消</button>
+<button type="submit" class="primary" :disabled="busy">{{renewState.mode==='api'?'确认续期并立即生效':'应用到草稿'}}</button>
+</div>
+</form>
+</dialog>
+<datalist id="customer-suggestions"><option v-for="name in knownCustomers" :key="name" :value="name"></option></datalist>
+</div>
 <script>
 const GIB = 1073741824;
 const MBPS_BYTES = 125000;
 const MAX_QUOTA_BYTES = 1048576 * GIB; // 1 PiB
 const MAX_RATE_BPS = 1000000 * MBPS_BYTES; // 1 Tbps
+const DAY_MS = 86400000;
+const zhCollator = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'});
 const ruleKeyMap = new WeakMap();
 let nextRuleUid = 1;
 function getRuleUid(r){if(!ruleKeyMap.has(r))ruleKeyMap.set(r,nextRuleUid++);return ruleKeyMap.get(r)}
@@ -430,6 +724,9 @@ Vue.createApp({
     accessNotice:'',accessError:'',accessLoaded:false,
     users:[],userSearch:'',userPage:1,userPageSize:20,userNotice:'',userError:'',
     userForm:{editing:false,username:'',password:'',note:'',nodes:[],disabled:false},
+    customerTab:'rules',custSearch:'',custStatusFilter:'all',custNodeFilter:'',custSort:'expiry',custSortDesc:false,custPage:1,custPageSize:20,custSelectedKeys:new Set(),
+    ledgerSearch:'',ledgerFilter:'all',ledgerSort:'urgent',ledgerPage:1,ledgerPageSize:20,expandedCustomers:new Set(),
+    renewState:{mode:'api',title:'',items:[],urgentItems:[],allItems:[],scopeChoices:false,scope:'urgent',kind:'days',days:30,fromNow:false,customLocal:'',enableOnRenew:true},renewError:'',
     page:'网络总览',
     bills:[],billSort:'total',billDesc:true,billColumns:{up:'上行',down:'下行',total:'合计'},
     billSearch:'',billFilter:'all',billPage:1,billPageSize:20,
@@ -439,7 +736,7 @@ Vue.createApp({
     extraExitForm:{server:'',connectIP:''},
     migrateTarget:null,migrateForm:{host:'',connectHost:'',clientHosts:{}},migrateError:'',
     nodes:[],inventorySearch:'',topoSearch:'',topoFilter:'all',topoExpanded:false,
-    ruleSearch:'',rulePage:1,rulePageSize:20,publishNotice:'',selected:new Set(),batchMsg:'',
+    ruleSearch:'',ruleStatusFilter:'all',ruleSort:'default',ruleView:(localStorage.getItem('stest_rule_view')==='card'?'card':'table'),rulePage:1,rulePageSize:20,publishNotice:'',selected:new Set(),batchMsg:'',
     editingRule:null,
     ruleDraft:{port:'',target:'',exit:'',quotaGiB:'',rateMbps:'',expiresLocal:'',customer:'',remark:'',udp:false,disabled:false},
     ruleModalError:'',ruleModalNotice:'',
@@ -452,8 +749,37 @@ Vue.createApp({
     filteredRules(){
       if(!this.form)return [];
       const q=this.ruleSearch.trim().toLowerCase();
-      if(!q)return this.form.rules;
-      return this.form.rules.filter(r=>(String(r.port||'')+' '+(r.target||'')+' '+(r.exit||'')+' '+(r.customer||'')+' '+(r.remark||'')).toLowerCase().includes(q));
+      const st=this.ruleStatusFilter;
+      const list=this.form.rules.filter(r=>{
+        const expired=!!(r.expiresAt && Date.parse(r.expiresAt)<=this.now);
+        const remainMs=r.expiresAt?(Date.parse(r.expiresAt)-this.now):Infinity;
+        const expiring7=!expired && remainMs>0 && remainMs<=7*DAY_MS;
+        const exceeded=this.isQuotaExceeded(this.node,r);
+        if(st==='attention' && !(expired||expiring7||exceeded))return false;
+        if(st==='expired' && !expired)return false;
+        if(st==='expiring7' && !expiring7)return false;
+        if(st==='exceeded' && !exceeded)return false;
+        if(st==='disabled' && !r.disabled)return false;
+        if(st==='active' && (r.disabled||expired||exceeded))return false;
+        if(!q)return true;
+        return (String(r.port||'')+' '+(r.target||'')+' '+(r.exit||'')+' '+(r.customer||'')+' '+(r.remark||'')).toLowerCase().includes(q);
+      });
+      if(this.ruleSort==='default')return list;
+      const out=[...list];
+      if(this.ruleSort==='expiry'){
+        out.sort((a,b)=>{
+          const ae=a.expiresAt?Date.parse(a.expiresAt):Infinity;
+          const be=b.expiresAt?Date.parse(b.expiresAt):Infinity;
+          return (ae-be) || (Number(a.port)-Number(b.port));
+        });
+      }else if(this.ruleSort==='customer'){
+        out.sort((a,b)=>zhCollator.compare(a.customer||'~',b.customer||'~') || (Number(a.port)-Number(b.port)));
+      }else if(this.ruleSort==='port'){
+        out.sort((a,b)=>Number(a.port)-Number(b.port));
+      }else if(this.ruleSort==='usage'){
+        out.sort((a,b)=>(this.portUsedBytes(this.node,b.port)-this.portUsedBytes(this.node,a.port)) || (Number(a.port)-Number(b.port)));
+      }
+      return out;
     },
     totalRulePages(){return Math.max(1,Math.ceil(this.filteredRules.length/this.rulePageSize))},
     safeRulePage(){return Math.min(Math.max(1,this.rulePage),this.totalRulePages)},
@@ -520,7 +846,257 @@ Vue.createApp({
     userRangeStart(){return this.filteredUsers.length?(this.safeUserPage-1)*this.userPageSize+1:0},
     userRangeEnd(){return Math.min(this.safeUserPage*this.userPageSize,this.filteredUsers.length)},
     isAdmin(){return this.me.role==='admin'},
-    tabs(){return this.isAdmin?['网络总览','转发规则','全部节点','用量账单','访问控制','用户管理']:['转发规则','用量账单']},
+    tabs(){return this.isAdmin?['网络总览','客户管理','转发规则','全部节点','用量账单','访问控制']:['转发规则','用量账单']},
+    allRules(){
+      const out=[];
+      for(const n of this.entries){
+        const rules=n.desired?.plan?.rules||[];
+        for(const r of rules){
+          const expiresMs=r.expiresAt?Date.parse(r.expiresAt):Infinity;
+          const remainMs=r.expiresAt?(expiresMs-this.now):Infinity;
+          const expired=!!(r.expiresAt && expiresMs<=this.now);
+          const expiring3=!expired && remainMs>0 && remainMs<=3*DAY_MS;
+          const expiring7=!expired && remainMs>0 && remainMs<=7*DAY_MS;
+          const expiring30=!expired && remainMs>0 && remainMs<=30*DAY_MS;
+          const usedBytes=this.portUsedBytes(n,r.port);
+          const quotaBytes=r.quotaBytes||0;
+          const quotaExceeded=this.isQuotaExceeded(n,r);
+          const quotaWarn=!quotaExceeded && quotaBytes>0 && usedBytes/quotaBytes>=0.8;
+          const disabled=!!r.disabled;
+          let statusKey='active';
+          if(disabled)statusKey='disabled';
+          else if(expired)statusKey='expired';
+          else if(quotaExceeded)statusKey='exceeded';
+          else if(expiring3)statusKey='expiring3';
+          else if(expiring7)statusKey='expiring7';
+          const urgencyRank=expired?0:(quotaExceeded?1:(expiring3?2:(expiring7?3:(disabled?4:5))));
+          const customer=(r.customer||'').trim();
+          out.push({
+            key:n.id+':'+r.port,
+            nodeId:n.id,
+            nodeRegion:n.region||n.id,
+            nodeOnline:!!n.online,
+            node:n,
+            port:r.port,
+            target:r.target,
+            exit:r.exit||'',
+            exitName:this.exitLabel(n,r.exit||n.peer),
+            udp:!!r.udp,
+            customer,
+            customerDisplay:customer||'未命名客户',
+            remark:(r.remark||'').trim(),
+            disabled,
+            expiresAt:r.expiresAt||'',
+            expiresMs,
+            remainMs,
+            expired,
+            expiring3,
+            expiring7,
+            expiring30,
+            usedBytes,
+            quotaBytes,
+            rateBps:r.rateBps||0,
+            quotaExceeded,
+            quotaWarn,
+            statusKey,
+            urgencyRank,
+            rule:r
+          });
+        }
+      }
+      return out;
+    },
+    customerStats(){
+      let expired=0,expiring3=0,expiring7=0,exceeded=0,quotaWarn=0,disabled=0,active=0;
+      for(const item of this.allRules){
+        if(item.expired)expired++;
+        if(item.expiring3)expiring3++;
+        if(item.expiring7)expiring7++;
+        if(item.quotaExceeded)exceeded++;
+        if(item.quotaWarn)quotaWarn++;
+        if(item.disabled)disabled++;
+        if(!item.disabled && !item.expired && !item.quotaExceeded)active++;
+      }
+      return {
+        expired,expiring3,expiring7,exceeded,quotaWarn,disabled,active,
+        urgentCount:expired+expiring3+exceeded,
+        attentionCount:expired+expiring7+exceeded
+      };
+    },
+    attentionRules(){
+      return this.allRules
+        .filter(item=>item.expired || item.expiring7 || item.quotaExceeded)
+        .sort((a,b)=>(a.urgencyRank-b.urgencyRank) || (a.expiresMs-b.expiresMs) || (b.usedBytes-a.usedBytes));
+    },
+    filteredAllRules(){
+      const q=this.custSearch.trim().toLowerCase();
+      const st=this.custStatusFilter;
+      const nid=this.custNodeFilter;
+      const list=this.allRules.filter(item=>{
+        if(nid && item.nodeId!==nid)return false;
+        if(st==='attention' && !(item.expired||item.expiring7||item.quotaExceeded))return false;
+        if(st==='expired' && !item.expired)return false;
+        if(st==='expiring3' && !item.expiring3)return false;
+        if(st==='expiring7' && !item.expiring7)return false;
+        if(st==='expiring30' && !item.expiring30)return false;
+        if(st==='permanent' && item.expiresAt)return false;
+        if(st==='exceeded' && !item.quotaExceeded)return false;
+        if(st==='quotaAlert' && !(item.quotaExceeded||item.quotaWarn))return false;
+        if(st==='disabled' && !item.disabled)return false;
+        if(st==='active' && (item.disabled||item.expired||item.quotaExceeded))return false;
+        if(!q)return true;
+        const hay=(item.customerDisplay+' '+item.remark+' '+item.nodeId+' '+item.nodeRegion+' '+item.port+' '+item.target+' '+item.exitName).toLowerCase();
+        return hay.includes(q);
+      });
+      const dir=this.custSortDesc?-1:1;
+      const key=this.custSort;
+      return [...list].sort((a,b)=>{
+        let diff=0;
+        if(key==='expiry'){
+          if(!this.custSortDesc){
+            diff=(a.urgencyRank-b.urgencyRank) || (a.expiresMs-b.expiresMs);
+          }else if(a.expiresMs===b.expiresMs){
+            diff=0;
+          }else if(a.expiresMs===Infinity){
+            diff=1;
+          }else if(b.expiresMs===Infinity){
+            diff=-1;
+          }else{
+            diff=b.expiresMs-a.expiresMs;
+          }
+        }else if(key==='customer'){
+          diff=dir*zhCollator.compare(a.customerDisplay,b.customerDisplay);
+        }else if(key==='node'){
+          diff=dir*(zhCollator.compare(a.nodeRegion,b.nodeRegion) || (a.port-b.port));
+        }else if(key==='usage'){
+          diff=dir*(a.usedBytes-b.usedBytes);
+        }
+        return diff || zhCollator.compare(a.nodeId,b.nodeId) || (a.port-b.port);
+      });
+    },
+    totalCustPages(){return Math.max(1,Math.ceil(this.filteredAllRules.length/this.custPageSize))},
+    safeCustPage(){return Math.min(Math.max(1,this.custPage),this.totalCustPages)},
+    pagedAllRules(){
+      const start=(this.safeCustPage-1)*this.custPageSize;
+      return this.filteredAllRules.slice(start,start+this.custPageSize);
+    },
+    custRangeStart(){return this.filteredAllRules.length?(this.safeCustPage-1)*this.custPageSize+1:0},
+    custRangeEnd(){return Math.min(this.safeCustPage*this.custPageSize,this.filteredAllRules.length)},
+    custFilteredSelectedCount(){let n=0;for(const item of this.filteredAllRules)if(this.custSelectedKeys.has(item.key))n++;return n},
+    selectedCustItems(){return this.allRules.filter(item=>this.custSelectedKeys.has(item.key))},
+    customerSummaries(){
+      const map=new Map();
+      const userByName=new Map();
+      for(const u of this.users){
+        userByName.set(u.username.toLowerCase(),u);
+        if(u.note)userByName.set(u.note.trim().toLowerCase(),u);
+      }
+      for(const item of this.allRules){
+        const name=item.customerDisplay;
+        let g=map.get(name);
+        if(!g){
+          g={
+            name,
+            isUnnamed:!item.customer,
+            linkedUser:item.customer?(userByName.get(item.customer.toLowerCase())||null):null,
+            rules:[],
+            nodeSet:new Set(),
+            total:0,active:0,expired:0,expiring3:0,expiring7:0,exceeded:0,disabled:0,
+            usedBytes:0,
+            earliestItem:null,
+            earliestMs:Infinity
+          };
+          map.set(name,g);
+        }
+        g.rules.push(item);
+        g.nodeSet.add(item.nodeRegion);
+        g.total++;
+        if(item.expired)g.expired++;
+        if(item.expiring3)g.expiring3++;
+        if(item.expiring7)g.expiring7++;
+        if(item.quotaExceeded)g.exceeded++;
+        if(item.disabled)g.disabled++;
+        if(!item.disabled && !item.expired && !item.quotaExceeded)g.active++;
+        g.usedBytes+=item.usedBytes;
+        if(item.expiresAt && item.expiresMs<g.earliestMs){
+          g.earliestMs=item.expiresMs;
+          g.earliestItem=item;
+        }
+      }
+      const list=[];
+      for(const g of map.values()){
+        g.nodes=[...g.nodeSet];
+        g.rules.sort((a,b)=>(a.urgencyRank-b.urgencyRank) || (a.expiresMs-b.expiresMs) || (a.port-b.port));
+        g.urgencyRank=g.expired>0?0:(g.exceeded>0?1:(g.expiring3>0?2:(g.expiring7>0?3:(g.isUnnamed?5:4))));
+        list.push(g);
+      }
+      return list;
+    },
+    filteredCustomerSummaries(){
+      const q=this.ledgerSearch.trim().toLowerCase();
+      const f=this.ledgerFilter;
+      const list=this.customerSummaries.filter(c=>{
+        if(f==='expired' && c.expired<=0)return false;
+        if(f==='expiring7' && c.expiring7<=0)return false;
+        if(f==='exceeded' && c.exceeded<=0)return false;
+        if(f==='unnamed' && !c.isUnnamed)return false;
+        if(!q)return true;
+        if(c.name.toLowerCase().includes(q))return true;
+        if(c.linkedUser && (c.linkedUser.username+' '+(c.linkedUser.note||'')).toLowerCase().includes(q))return true;
+        return c.rules.some(r=>(r.remark+' '+r.nodeRegion+' '+r.nodeId+' '+r.port+' '+r.target).toLowerCase().includes(q));
+      });
+      return [...list].sort((a,b)=>{
+        if(this.ledgerSort==='usage')return (b.usedBytes-a.usedBytes) || zhCollator.compare(a.name,b.name);
+        if(this.ledgerSort==='rules')return (b.total-a.total) || zhCollator.compare(a.name,b.name);
+        if(this.ledgerSort==='name')return zhCollator.compare(a.name,b.name);
+        return (a.urgencyRank-b.urgencyRank) || (b.expired-a.expired) || (b.expiring7-a.expiring7) || (a.earliestMs-b.earliestMs) || (b.total-a.total) || zhCollator.compare(a.name,b.name);
+      });
+    },
+    totalLedgerPages(){return Math.max(1,Math.ceil(this.filteredCustomerSummaries.length/this.ledgerPageSize))},
+    safeLedgerPage(){return Math.min(Math.max(1,this.ledgerPage),this.totalLedgerPages)},
+    pagedCustomerSummaries(){
+      const start=(this.safeLedgerPage-1)*this.ledgerPageSize;
+      return this.filteredCustomerSummaries.slice(start,start+this.ledgerPageSize);
+    },
+    knownCustomers(){
+      const set=new Set();
+      for(const item of this.allRules)if(item.customer)set.add(item.customer);
+      for(const u of this.users){if(u.note)set.add(u.note.trim())}
+      return [...set].sort((a,b)=>zhCollator.compare(a,b));
+    },
+    renewEffectiveItems(){
+      if(this.renewState.scopeChoices){
+        return this.renewState.scope==='all'?this.renewState.allItems:this.renewState.urgentItems;
+      }
+      return this.renewState.items||[];
+    },
+    renewPreviewText(){
+      const items=this.renewEffectiveItems;
+      if(!items.length)return '';
+      const count=items.length;
+      if(this.renewState.kind==='permanent')return '将把这 '+count+' 条规则设为「长期有效」（无到期限制）。';
+      if(this.renewState.kind==='custom'){
+        if(!this.renewState.customLocal)return '请选择新的到期时间。';
+        const d=new Date(this.renewState.customLocal);
+        if(Number.isNaN(+d))return '所选到期时间无效。';
+        return '将把这 '+count+' 条规则的到期时间统一设为 '+d.toLocaleString('zh-CN',{hour12:false})+'。';
+      }
+      const days=Number(this.renewState.days);
+      if(!Number.isInteger(days)||days<1||days>3650)return '请输入 1–3650 之间的有效天数。';
+      if(count===1){
+        const r=items[0].rule||items[0];
+        const now=new Date(this.now);
+        let base=now;
+        if(!this.renewState.fromNow && r.expiresAt && Date.parse(r.expiresAt)>this.now){
+          base=new Date(r.expiresAt);
+        }
+        const next=new Date(base.getTime());
+        next.setDate(next.getDate()+days);
+        const modeText=(!this.renewState.fromNow && r.expiresAt && Date.parse(r.expiresAt)>this.now)?'在原到期时间上顺延':'从当前时间起算';
+        return modeText+' '+days+' 天 → 新到期时间：'+next.toLocaleString('zh-CN',{hour12:false});
+      }
+      return '将为这 '+count+' 条规则延长 '+days+' 天（'+(this.renewState.fromNow?'统一从当前时间起算':'已到期从现在算，未到期在原到期日上顺延')+'）。';
+    },
     avatarChar(){return (this.me.username||'C').slice(0,1).toUpperCase()},
     topologyGroups(){
       const q=this.topoSearch.trim().toLowerCase();
@@ -597,14 +1173,18 @@ Vue.createApp({
     entries(){return this.nodes.filter(n=>!n.role||n.role==='A')},
     inventory(){const q=this.inventorySearch.trim().toLowerCase();return this.nodes.filter(n=>(n.id+' '+n.region).toLowerCase().includes(q))},
     metrics(){
-      let total=0,stopped=0;
-      for(const n of this.nodes){
-        for(const r of (n.desired?.plan.rules||[])){
-          total++;
-          if(this.restricted(r,n))stopped++;
-        }
-      }
-      return [['已登记节点',this.nodes.length],['在线节点',this.nodes.filter(n=>n.online).length],['端口映射',total],['停用 / 超额',stopped]]
+      const st=this.customerStats;
+      const attention=st.expired+st.expiring7+st.exceeded;
+      const subParts=[];
+      if(st.expired)subParts.push('已到期 '+st.expired);
+      if(st.expiring7)subParts.push('7天内 '+st.expiring7);
+      if(st.exceeded)subParts.push('超额 '+st.exceeded);
+      return [
+        {label:'已登记节点',value:this.nodes.length,sub:'点击查看全部节点',action:()=>{this.page='全部节点'}},
+        {label:'在线节点',value:this.nodes.filter(n=>n.online).length,sub:'共 '+this.entries.length+' 个入口节点'},
+        {label:'端口映射',value:this.allRules.length,sub:'涉及 '+this.customerSummaries.length+' 位客户',action:()=>{this.openCustomerBoard('customers','all')}},
+        {label:'到期 / 预警',value:attention,sub:subParts.length?subParts.join(' · '):'全部规则正常',action:()=>{this.openCustomerBoard('rules', st.expired?'expired':(attention?'attention':'all'))}}
+      ];
     },
     node(){return this.entries.find(n=>n.id===this.id)},
     dirty(){return this.form && JSON.stringify(cleanPlan(this.form))!==this.original},
@@ -612,6 +1192,239 @@ Vue.createApp({
     status(){if(this.node.role==='B')return this.node.online?'采集中':'等待上报';const {desired,status}=this.node;if(!desired)return '等待接入';if(status.error && status.tried===desired.version)return '应用失败';return status.applied===desired.version?'配置已生效':'等待 A 应用'}
   },
   methods:{
+    openCustomerBoard(tab, statusFilter){
+      this.customerTab=tab||'rules';
+      if(statusFilter!==undefined)this.custStatusFilter=statusFilter;
+      this.custPage=1;
+      this.page='客户管理';
+    },
+    setCustStatus(status){
+      this.custStatusFilter=(this.custStatusFilter===status && status!=='all')?'all':status;
+      this.custPage=1;
+    },
+    resetCustFilters(){
+      this.custSearch='';this.custStatusFilter='all';this.custNodeFilter='';this.custPage=1;
+    },
+    sortCustRules(key){
+      if(this.custSort===key){this.custSortDesc=!this.custSortDesc}
+      else{this.custSort=key;this.custSortDesc=(key==='usage')}
+      this.custPage=1;
+    },
+    toggleCustKey(key,checked){
+      checked?this.custSelectedKeys.add(key):this.custSelectedKeys.delete(key);
+    },
+    toggleSelectCustFiltered(checked){
+      for(const item of this.filteredAllRules){checked?this.custSelectedKeys.add(item.key):this.custSelectedKeys.delete(item.key)}
+    },
+    toggleLedgerExpand(name){
+      if(this.expandedCustomers.has(name))this.expandedCustomers.delete(name);
+      else this.expandedCustomers.add(name);
+    },
+    viewCustomerBills(name){
+      this.billSearch=name;
+      this.billFilter='all';
+      this.billPage=1;
+      this.page='用量账单';
+    },
+    jumpToRule(item){
+      if(!item?.node)return;
+      if(this.id!==item.nodeId){
+        if(this.dirty && !confirm('当前节点有未发布的修改，跳转将放弃未发布草稿，继续？'))return;
+        this.id=item.nodeId;
+        this.load();
+      }
+      this.ruleSearch=String(item.port);
+      this.ruleStatusFilter='all';
+      this.ruleSort='default';
+      this.rulePage=1;
+      this.page='转发规则';
+    },
+    shortDate(s){
+      if(!s||s.startsWith('0001'))return '';
+      const d=new Date(s);
+      if(Number.isNaN(+d))return '';
+      const p=n=>String(n).padStart(2,'0');
+      return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+    },
+    formatRemainFromIso(iso){
+      if(!iso)return '长期有效';
+      const diff=Date.parse(iso)-this.now;
+      if(!Number.isFinite(diff))return '';
+      const abs=Math.abs(diff);
+      const mins=Math.max(1,Math.floor(abs/60000));
+      const hours=Math.floor(abs/3600000);
+      const days=Math.floor(abs/DAY_MS);
+      const span=days>=1?(days+' 天'):(hours>=1?(hours+' 小时'):(mins+' 分钟'));
+      return diff<=0?('已逾期 '+span):('剩 '+span);
+    },
+    expiryCountdown(item){
+      if(!item.expiresAt)return '长期有效';
+      return this.formatRemainFromIso(item.expiresAt);
+    },
+    itemStatusText(item){
+      if(item.disabled)return '已禁用';
+      if(item.expired)return '已到期';
+      if(item.quotaExceeded)return '已超额';
+      if(item.expiring3)return '3天内到期';
+      if(item.expiring7)return '7天内到期';
+      return '运行中';
+    },
+    itemBadgeClass(item){
+      if(item.expired||item.quotaExceeded)return {over:true};
+      if(item.disabled||item.expiring3||item.expiring7)return {off:true};
+      return {};
+    },
+    expiryTextClass(item){
+      if(item.expired)return 'text-danger';
+      if(item.expiring3)return 'text-warn';
+      return '';
+    },
+    setRuleView(v){
+      this.ruleView=(v==='card'?'card':'table');
+      try{localStorage.setItem('stest_rule_view',this.ruleView)}catch{}
+    },
+    isRuleSoonOrOver(r){
+      if(this.isQuotaExceeded(this.node,r))return true;
+      if(!r.expiresAt)return false;
+      const diff=Date.parse(r.expiresAt)-this.now;
+      return diff>0 && diff<=3*DAY_MS;
+    },
+    ruleExpiryTextClass(r){
+      if(!r.expiresAt)return '';
+      const diff=Date.parse(r.expiresAt)-this.now;
+      if(diff<=0)return 'text-danger';
+      if(diff<=3*DAY_MS)return 'text-warn';
+      return '';
+    },
+    onRuleRowDblClick(e,r){
+      if(e.target.closest('button,input,label,a,select'))return;
+      this.openRuleModal(r);
+    },
+    ruleExpiryTagClass(r){
+      if(!r.expiresAt)return {};
+      const diff=Date.parse(r.expiresAt)-this.now;
+      if(diff<=0)return {'tag-danger':true};
+      if(diff<=7*DAY_MS)return {'tag-warn':true};
+      return {};
+    },
+    bumpRuleDraftDays(days){
+      let base=new Date(this.now);
+      if(this.ruleDraft.expiresLocal){
+        const cur=new Date(this.ruleDraft.expiresLocal);
+        if(!Number.isNaN(+cur) && +cur>this.now)base=cur;
+      }
+      base.setDate(base.getDate()+days);
+      this.ruleDraft.expiresLocal=this.localDate(base.toISOString());
+    },
+    openRenewApi(items, title){
+      if(!items?.length||this.busy)return;
+      const defaultCustom=new Date(this.now+30*DAY_MS).toISOString();
+      this.renewState={
+        mode:'api',title:title||('共 '+items.length+' 条规则'),
+        items:[...items],urgentItems:[],allItems:[],scopeChoices:false,scope:'all',
+        kind:'days',days:30,fromNow:false,customLocal:this.localDate(defaultCustom),enableOnRenew:true
+      };
+      this.renewError='';
+      this.$refs.renewDialog.showModal();
+    },
+    openRenewCustomer(c){
+      if(!c?.rules?.length||this.busy)return;
+      const urgent=c.rules.filter(item=>item.expired||item.expiring7);
+      const hasSplit=urgent.length>0 && urgent.length<c.rules.length;
+      const defaultCustom=new Date(this.now+30*DAY_MS).toISOString();
+      this.renewState={
+        mode:'api',title:'客户 '+c.name,
+        items:hasSplit?urgent:c.rules,
+        urgentItems:urgent,allItems:c.rules,scopeChoices:hasSplit,scope:hasSplit?'urgent':'all',
+        kind:'days',days:30,fromNow:false,customLocal:this.localDate(defaultCustom),enableOnRenew:true
+      };
+      this.renewError='';
+      this.$refs.renewDialog.showModal();
+    },
+    openRenewDraft(rules, title){
+      if(!rules?.length||this.busy)return;
+      const defaultCustom=new Date(this.now+30*DAY_MS).toISOString();
+      this.renewState={
+        mode:'draft',title:title||('共 '+rules.length+' 条草稿规则'),
+        items:[...rules],urgentItems:[],allItems:[],scopeChoices:false,scope:'all',
+        kind:'days',days:30,fromNow:false,customLocal:this.localDate(defaultCustom),enableOnRenew:true
+      };
+      this.renewError='';
+      this.$refs.renewDialog.showModal();
+    },
+    async submitRenew(){
+      const items=this.renewEffectiveItems;
+      if(!items.length){this.renewError='没有可续期的目标规则';return}
+      this.renewError='';
+      let clearExpiry=false,expiresAt=null,addDays=0;
+      if(this.renewState.kind==='permanent'){
+        clearExpiry=true;
+      }else if(this.renewState.kind==='custom'){
+        if(!this.renewState.customLocal){this.renewError='请选择新的到期时间';return}
+        const d=new Date(this.renewState.customLocal);
+        if(Number.isNaN(+d)){this.renewError='到期时间无效';return}
+        expiresAt=d.toISOString();
+      }else{
+        addDays=Number(this.renewState.days);
+        if(!Number.isInteger(addDays)||addDays<1||addDays>3650){this.renewError='延长天数须为 1–3650 的整数';return}
+      }
+      if(this.renewState.mode==='draft'){
+        const now=new Date(this.now);
+        for(const r of items){
+          if(clearExpiry){
+            delete r.expiresAt;
+          }else if(expiresAt){
+            r.expiresAt=expiresAt;
+          }else{
+            let base=now;
+            if(!this.renewState.fromNow && r.expiresAt && Date.parse(r.expiresAt)>this.now){
+              base=new Date(r.expiresAt);
+            }
+            const next=new Date(base.getTime());
+            next.setDate(next.getDate()+addDays);
+            r.expiresAt=next.toISOString();
+          }
+          if(this.renewState.enableOnRenew)delete r.disabled;
+        }
+        this.publishNotice='';
+        this.batchMsg='已在草稿中更新 '+items.length+' 条规则的到期时间，请点击「发布配置」生效。';
+        this.$refs.renewDialog.close();
+        return;
+      }
+      this.busy=true;this.userNotice='';this.error='';
+      try{
+        const payload={
+          action:'renew',
+          targets:items.map(item=>({nodeId:item.nodeId,port:item.port})),
+          fromNow:!!this.renewState.fromNow,
+          clearExpiry,
+          enableOnRenew:!!this.renewState.enableOnRenew
+        };
+        if(addDays>0)payload.addDays=addDays;
+        if(expiresAt)payload.expiresAt=expiresAt;
+        const res=await api('/api/rules/batch',payload);
+        for(const item of items)this.custSelectedKeys.delete(item.key);
+        this.$refs.renewDialog.close();
+        this.userNotice='已成功续期 '+res.updatedRules+' 条规则（涉及 '+res.updatedNodes+' 个入口节点），正在自动下发生效。';
+        await this.refresh();
+      }catch(e){this.renewError=e.message}finally{this.busy=false}
+    },
+    async runBatchRuleAction(action, items){
+      if(!items?.length||this.busy)return;
+      const label={enable:'启用',disable:'禁用',delete:'删除'}[action]||action;
+      if(action==='delete' && !confirm('确认直接删除这 '+items.length+' 条转发规则并立即下发？删除后无法撤销。'))return;
+      if(action==='disable' && items.length>1 && !confirm('确认立即禁用这 '+items.length+' 条转发规则？'))return;
+      this.busy=true;this.error='';this.userNotice='';
+      try{
+        const res=await api('/api/rules/batch',{
+          action,
+          targets:items.map(item=>({nodeId:item.nodeId,port:item.port}))
+        });
+        for(const item of items)this.custSelectedKeys.delete(item.key);
+        this.userNotice='已'+label+' '+res.updatedRules+' 条规则（涉及 '+res.updatedNodes+' 个入口节点），已下发等待节点应用。';
+        await this.refresh();
+      }catch(e){this.error=e.message}finally{this.busy=false}
+    },
     portUsedBytes(n,port){if(!n?.portUsage||!port)return 0;return Number(n.portUsage[String(port)]??n.portUsage[port]??0)},
     isQuotaExceeded(n,r){if(!r||!(r.quotaBytes>0))return false;if(this.portUsedBytes(n,r.port)>=r.quotaBytes)return true;return (n?.status?.exhausted||[]).includes(Number(r.port))},
     quotaPercent(used,quota){if(!(quota>0))return 0;return Math.min(100,Math.round((used/quota)*100))},
@@ -1084,7 +1897,7 @@ Vue.createApp({
       if(this.rulePage>this.totalRulePages)this.rulePage=this.totalRulePages;
     },
     discard(){if(!this.dirty||confirm('放弃未发布的修改？')){this.error='';this.publishNotice='';this.load()}},
-    select(n){if(!n||n.role==='B'||this.busy||this.id===n.id || (this.dirty&&!confirm('放弃未发布的修改？')))return;this.id=n.id;this.ruleSearch='';this.rulePage=1;this.publishNotice='';this.load()},
+    select(n){if(!n||n.role==='B'||this.busy||this.id===n.id || (this.dirty&&!confirm('放弃未发布的修改？')))return;this.id=n.id;this.ruleSearch='';this.ruleStatusFilter='all';this.ruleSort='default';this.rulePage=1;this.publishNotice='';this.load()},
     parseListInput(text){
       return String(text||'').split(/[\r\n,;，；]+/).map(s=>s.trim()).filter(s=>s && !s.startsWith('#'));
     },
@@ -1178,7 +1991,9 @@ Vue.createApp({
           }
         }
         this.now=Date.now();
-        if(!this.node){this.id=this.entries[0]?.id||'';this.ruleSearch='';this.rulePage=1;this.load()}
+        const validKeys=new Set(this.allRules.map(x=>x.key));
+        for(const k of [...this.custSelectedKeys])if(!validKeys.has(k))this.custSelectedKeys.delete(k);
+        if(!this.node){this.id=this.entries[0]?.id||'';this.ruleSearch='';this.ruleStatusFilter='all';this.ruleSort='default';this.rulePage=1;this.load()}
         if(!this.dirty&&this.node?.desired?.version!==this.base)this.load()
       }catch(e){this.pollError=e.message}
     },

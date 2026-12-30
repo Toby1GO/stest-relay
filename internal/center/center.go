@@ -613,6 +613,11 @@ func (c *center) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = c.auth.removeNode(in.ID)
 		jsonOut(w, struct{}{})
+	case r.URL.Path == "/api/rules/batch" && r.Method == "POST":
+		if !requireAdmin() {
+			return
+		}
+		c.batchRules(w, r)
 	case r.URL.Path == "/api/publish" && r.Method == "POST":
 		var in struct {
 			ID, Base string
